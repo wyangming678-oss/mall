@@ -5,7 +5,7 @@ import { vStr, vInt, vBool, vEnum, vI18nMap, nowIso } from "./validate.mjs";
 const HEX = /^#[0-9a-fA-F]{6}$/;
 const LANGS = ["zh", "en", "ja", "ko", "es"];
 
-export const CONFIG_KEYS = ["brand", "theme", "nav", "home_modules", "pay_channels", "service", "switches", "invite_rules", "coin_rules", "theme_presets", "active_theme", "second_floor", "pages", "currency", "default_lang", "withdraw"];
+export const CONFIG_KEYS = ["brand", "theme", "nav", "home_modules", "pay_channels", "service", "switches", "invite_rules", "coin_rules", "theme_presets", "active_theme", "second_floor", "pages", "currency", "default_lang", "withdraw", "vip_weekly", "kyc", "distribution_rules", "shop_rules"];
 
 const obj = (v, field) => {
   if (v === null || typeof v !== "object" || Array.isArray(v)) throw new AppError(400, "invalid_request", "必须为对象", { field });
@@ -135,23 +135,106 @@ export function validateCoinRules(raw) {
   if (oMin > oMax) throw new AppError(400, "invalid_request", "返币下限不得大于上限", { field: "coin_rules.order_reward" });
 
   const invite = obj(raw.invite_reward ?? {}, "coin_rules.invite_reward");
+  // 会员专属（文档P 会员权益）：签到加倍 + 下单返币走独立费率；非会员一律走上面的原值
+  const memberChk = obj(checkin.member ?? {}, "coin_rules.checkin.member");
+  const memberOrder = obj(order.member ?? {}, "coin_rules.order_reward.member");
+  const mMin = vInt(memberOrder.min ?? oMin, "coin_rules.order_reward.member.min", { min: 0, max: COIN_MAX });
+  const mMax = vInt(memberOrder.max ?? oMax, "coin_rules.order_reward.member.max", { min: 0, max: COIN_MAX });
+  if (mMin > mMax) throw new AppError(400, "invalid_request", "会员返币下限不得大于上限", { field: "coin_rules.order_reward.member" });
+  // 下级每笔下单 → 直接上级按下级实付百分比得币（单级：只查 invite_relations 一行，不递归）
+  const inviteOrder = obj(raw.invite_order_reward ?? {}, "coin_rules.invite_order_reward");
+  const ioMin = vInt(inviteOrder.min ?? 0, "coin_rules.invite_order_reward.min", { min: 0, max: COIN_MAX });
+  const ioMax = vInt(inviteOrder.max ?? 0, "coin_rules.invite_order_reward.max", { min: 0, max: COIN_MAX });
+  if (ioMin > ioMax) throw new AppError(400, "invalid_request", "邀请返币下限不得大于上限", { field: "coin_rules.invite_order_reward" });
   return {
     checkin: {
       base: vInt(checkin.base ?? 0, "coin_rules.checkin.base", { min: 0, max: COIN_MAX }),
       bonus_schedule: bonusSchedule,
       cycle_days: vInt(checkin.cycle_days ?? 0, "coin_rules.checkin.cycle_days", { min: 0, max: 3650 }),
+      member: {
+        // multiplier_bp=20000 → 会员签到得 2 倍；10000 → 与非会员同额（等于关掉加倍）
+        enabled: vBool(memberChk.enabled ?? false, "coin_rules.checkin.member.enabled"),
+        multiplier_bp: vInt(memberChk.multiplier_bp ?? 10000, "coin_rules.checkin.member.multiplier_bp", { min: 0, max: 100000 }),
+      },
     },
     order_reward: {
       enabled: vBool(order.enabled ?? false, "coin_rules.order_reward.enabled"),
       rate_bp: vInt(order.rate_bp ?? 0, "coin_rules.order_reward.rate_bp", { min: 0, max: 10000 }),
       min: oMin,
       max: oMax,
+      member: {
+        enabled: vBool(memberOrder.enabled ?? false, "coin_rules.order_reward.member.enabled"),
+        rate_bp: vInt(memberOrder.rate_bp ?? 0, "coin_rules.order_reward.member.rate_bp", { min: 0, max: 10000 }),
+        min: mMin,
+        max: mMax,
+      },
     },
     invite_reward: {
       inviter: vInt(invite.inviter ?? 0, "coin_rules.invite_reward.inviter", { min: 0, max: COIN_MAX }),
       invitee: vInt(invite.invitee ?? 0, "coin_rules.invite_reward.invitee", { min: 0, max: COIN_MAX }),
     },
+    invite_order_reward: {
+      enabled: vBool(inviteOrder.enabled ?? false, "coin_rules.invite_order_reward.enabled"),
+      rate_bp: vInt(inviteOrder.rate_bp ?? 0, "coin_rules.invite_order_reward.rate_bp", { min: 0, max: 10000 }),
+      min: ioMin,
+      max: ioMax,
+      // member_only=true → 只有「上级本身是有效会员」才抽成（会员权益口径）
+      member_only: vBool(inviteOrder.member_only ?? true, "coin_rules.invite_order_reward.member_only"),
+    },
   };
+}
+
+// 读时补齐：site_config 里存量 coin_rules 行是整键替换写入的，早于会员字段的行不含它们。
+// 不经此函数直接读会得到 undefined ⇒ 会员规则静默失效，所以发放侧一律走这里（零迁移、零写库）。
+export function withCoinRuleDefaults(rules) {
+  try {
+    return validateCoinRules(rules ?? {});
+  } catch {
+    // 存量脏数据不能把发放/签到端点整体打挂：回落内置默认（＝会员规则关闭，行为与改造前一致）
+    return validateCoinRules(DEFAULT_CONFIG.coin_rules);
+  }
+}
+
+// 文档V V28 冻结默认（他未另行给数，随时后台改）：10% / 单笔 0–20,000 ARS / 每人每日 50,000 ARS。
+// 默认值只写这一处：validators.distribution_rules、DEFAULT_CONFIG、读侧兜底都从这里取，免得三处漂移。
+export const DISTRIBUTION_RULE_DEFAULTS = {
+  rate_bp: 1000, per_order_min_base: 0, per_order_max_base: 2000000, daily_max_base: 5000000,
+};
+export function validateDistributionRules(raw) { return validators.distribution_rules(raw ?? {}); }
+// 存量脏行不该把「订单完结 → 返佣」这条链路打挂：读侧兜回默认（与 withCoinRuleDefaults 同思路）
+export function withDistributionRuleDefaults(rules) {
+  try {
+    return validateDistributionRules(rules);
+  } catch {
+    return validateDistributionRules(DISTRIBUTION_RULE_DEFAULTS);
+  }
+}
+
+// 店铺代发货市场规则默认（shop-plan §6 + DS5/DS6/DS8/DS9）：单点定义，validators.shop_rules / DEFAULT_CONFIG / 读侧兜底都从这里取。
+// min_sales_base = 升该星所需累计营业额（本位币「分」，DS6：$0/$500/$2k/$8k/$25k）；
+// cost_discount_bp = 该星采购成本折扣（万分比，DS5：星越高进货越便宜、差价越大，0/3%/6%/9%/12%）。
+export const SHOP_RULE_DEFAULTS = {
+  tiers: [
+    { star: 1, min_sales_base: 0, cost_discount_bp: 0 },
+    { star: 2, min_sales_base: 50000, cost_discount_bp: 300 },
+    { star: 3, min_sales_base: 200000, cost_discount_bp: 600 },
+    { star: 4, min_sales_base: 800000, cost_discount_bp: 900 },
+    { star: 5, min_sales_base: 2500000, cost_discount_bp: 1200 },
+  ],
+  reputation: {
+    max: 100, base: 100, per_timeout: -10, per_completed: 1, per_complaint: -15,
+    cap_star_below: 60, cap_star_below2: 40,
+  },
+  sla: { process_hours: 48, auto_confirm_days: 7 },
+};
+export function validateShopRules(raw) { return validators.shop_rules(raw ?? {}); }
+// 存量脏行不该把店铺链路打挂：读侧兜回默认（与 withDistributionRuleDefaults 同思路）
+export function withShopRuleDefaults(rules) {
+  try {
+    return validateShopRules(rules);
+  } catch {
+    return validateShopRules(SHOP_RULE_DEFAULTS);
+  }
 }
 
 const validators = {
@@ -197,6 +280,8 @@ const validators = {
       items: Array.isArray(m.items) && m.items.length <= 20
         ? m.items.map((it, j) => ({
           title: strOpt(it.title, `home_modules[${i}].items[${j}].title`, 60),
+          // 条目标题译名（Banner/入口/公告/图文砖）：留空回落中文原词
+          title_i18n: langMap(it.title_i18n, `home_modules[${i}].items[${j}].title_i18n`, 60),
           image_key: strOpt(it.image_key, `home_modules[${i}].items[${j}].image_key`, 200),
           link: strOpt(it.link, `home_modules[${i}].items[${j}].link`, 200),
           // 海报条目级开关：关=该张海报不在前台渲染（默认开）
@@ -245,11 +330,16 @@ const validators = {
     }
     return out;
   },
-  // 站点本位币（记账币种）：所有 price_base / 分账金额均以本位币「分」记账。
-  // 切换本位币只重贴记账标签并影响未来展示换算，历史订单已按下单时刻汇率快照锁定，不受影响。
+  // 站点本位币（记账币种）+ 前台展示币种：所有 price_base / 分账金额均以本位币「分」记账，
+  // 买家端按 display 的汇率换算展示；未登录访客用 display，已登录账号优先用账号币种（与后端 getCurrencyOrBase 同口径）。
   currency(v) {
     const o = obj(v, "currency");
-    return { base: vStr(o.base ?? "CNY", "currency.base", { min: 3, max: 3, pattern: /^[A-Z]{3}$/ }) };
+    const base = vStr(o.base ?? "CNY", "currency.base", { min: 3, max: 3, pattern: /^[A-Z]{3}$/ });
+    const display = o.display === undefined || o.display === null || o.display === ""
+      ? base
+      : vStr(o.display, "currency.display", { min: 3, max: 3, pattern: /^[A-Z]{3}$/ });
+    // 自动汇率：每日由 T11 从免费汇率源刷新非本位币的 rate_scaled；关掉后只用手填汇率
+    return { base, display, auto_rate: vBool(o.auto_rate ?? true, "currency.auto_rate") };
   },
   default_lang(v) {
     if (v === undefined || v === null) return "zh";
@@ -304,6 +394,17 @@ const validators = {
       coins: vBool(o.coins ?? false, "switches.coins"),
       // 分期付款专区：全站总开关，默认关；关→/installment 专区隐藏、海报入口不出、结算不出现选期（文档N 决策 D6）
       installment: vBool(o.installment ?? false, "switches.installment"),
+      // 首页滚动公告栏：默认关（无活动时不占首屏），后台「装修 · 开关」可随时打开
+      home_announce: vBool(o.home_announce ?? false, "switches.home_announce"),
+      // 实名认证（文档U U14）：全站总闸，默认关。开 = 同时挂上「提现申请」与「分期下单」两处闸门并开始收证件；
+      // 关 = 两处闸门即刻松开（已通过的实名记录仍留着，不清除）。注册/普通购物**永不**受本开关影响。
+      kyc: vBool(o.kyc ?? false, "switches.kyc"),
+      // 分销返现（文档V V37）：全站总开关，默认关。开 = 实名通过的用户自动成为分销员、下级成交单开始返现金；
+      // 关 = 不再产生新返佣（已入账的流水留在钱包里，退款仍按比例扣回）。注册/普通购物不受影响。
+      distribution: vBool(o.distribution ?? false, "switches.distribution"),
+      // 店铺代发货市场（shop-plan DS12）：全站总开关，默认关（fail-closed）。开 = 店铺链路生效（Phase B 起接买家结账）；
+      // 关 = 整条店铺链路 no-op，现网订单/资金不受影响。
+      shops: vBool(o.shops ?? false, "switches.shops"),
     };
   },
   // 文档O 提现门槛（site_config 整键，零迁移）：默认关；不收手续费故无 fee 字段；⚠ 保存须发全字段（整键替换）
@@ -319,11 +420,85 @@ const validators = {
       daily_limit: vInt(o.daily_limit ?? 1, "withdraw.daily_limit", { min: 1, max: 100 }),
     };
   },
+  // 文档U 实名认证参数（site_config 整键，零迁移）：U6 提交上限 + U7 驳回件原图保留天数。
+  // ⚠ 与 withdraw 同样是整键替换语义：后台保存必须把两个字段一起发，漏发即回默认。
+  kyc(v) {
+    const o = obj(v, "kyc");
+    return {
+      submit_limit: vInt(o.submit_limit ?? 5, "kyc.submit_limit", { min: 1, max: 20 }),
+      reject_retain_days: vInt(o.reject_retain_days ?? 7, "kyc.reject_retain_days", { min: 1, max: 90 }),
+    };
+  },
+  // 文档V 分销返佣参数（site_config 整键，零迁移）：率/单笔上下限/每人每日封顶。
+  // 刻意没有「自购返佣」开关：invite_relations 由 auth.register 绑定，自己邀自己那一行根本不存在
+  //（auth.mjs:144 挡自邀），加了也是永远走不到的死配置。
+  // 总开关只有 switches.distribution 一处（V37）：本键刻意不再放 enabled，避免两处真相。
+  // ⚠ 整键替换语义同 withdraw/kyc：后台保存必须四个字段齐发，漏发即回默认。
+  distribution_rules(v) {
+    const o = obj(v, "distribution_rules");
+    const d = DISTRIBUTION_RULE_DEFAULTS;
+    const min = vInt(o.per_order_min_base ?? d.per_order_min_base, "distribution_rules.per_order_min_base", { min: 0, max: 999999999999 });
+    const max = vInt(o.per_order_max_base ?? d.per_order_max_base, "distribution_rules.per_order_max_base", { min: 0, max: 999999999999 });
+    if (min > max) throw new AppError(400, "invalid_request", "单笔返佣下限不得大于封顶", { field: "distribution_rules" });
+    return {
+      rate_bp: vInt(o.rate_bp ?? d.rate_bp, "distribution_rules.rate_bp", { min: 0, max: 10000 }),
+      per_order_min_base: min,
+      per_order_max_base: max,
+      daily_max_base: vInt(o.daily_max_base ?? d.daily_max_base, "distribution_rules.daily_max_base", { min: 0, max: 999999999999 }),
+    };
+  },
+  // 店铺代发货市场规则（shop-plan §6；整键替换语义同 withdraw/kyc/distribution_rules：后台保存须全字段齐发）。
+  // tiers 固定补齐 5 档（缺档用默认，读时补齐同 withCoinRuleDefaults 思路）；逐档夹范围。
+  shop_rules(v) {
+    const o = obj(v, "shop_rules");
+    const d = SHOP_RULE_DEFAULTS;
+    const rawTiers = Array.isArray(o.tiers) ? o.tiers : [];
+    const tiers = [];
+    for (let i = 0; i < 5; i++) {
+      const def = d.tiers[i];
+      const t = obj(rawTiers[i] ?? def, `shop_rules.tiers[${i}]`);
+      tiers.push({
+        star: vInt(t.star ?? def.star, `shop_rules.tiers[${i}].star`, { min: 1, max: 5 }),
+        min_sales_base: vInt(t.min_sales_base ?? def.min_sales_base, `shop_rules.tiers[${i}].min_sales_base`, { min: 0, max: 999999999999 }),
+        cost_discount_bp: vInt(t.cost_discount_bp ?? def.cost_discount_bp, `shop_rules.tiers[${i}].cost_discount_bp`, { min: 0, max: 9000 }),
+      });
+    }
+    const dr = d.reputation;
+    const rep = obj(o.reputation ?? dr, "shop_rules.reputation");
+    const ds = d.sla;
+    const sla = obj(o.sla ?? ds, "shop_rules.sla");
+    return {
+      tiers,
+      reputation: {
+        max: vInt(rep.max ?? dr.max, "shop_rules.reputation.max", { min: 1, max: 1000 }),
+        base: vInt(rep.base ?? dr.base, "shop_rules.reputation.base", { min: 0, max: 1000 }),
+        per_timeout: vInt(rep.per_timeout ?? dr.per_timeout, "shop_rules.reputation.per_timeout", { min: -1000, max: 0 }),
+        per_completed: vInt(rep.per_completed ?? dr.per_completed, "shop_rules.reputation.per_completed", { min: 0, max: 1000 }),
+        per_complaint: vInt(rep.per_complaint ?? dr.per_complaint, "shop_rules.reputation.per_complaint", { min: -1000, max: 0 }),
+        cap_star_below: vInt(rep.cap_star_below ?? dr.cap_star_below, "shop_rules.reputation.cap_star_below", { min: 0, max: 1000 }),
+        cap_star_below2: vInt(rep.cap_star_below2 ?? dr.cap_star_below2, "shop_rules.reputation.cap_star_below2", { min: 0, max: 1000 }),
+      },
+      sla: {
+        process_hours: vInt(sla.process_hours ?? ds.process_hours, "shop_rules.sla.process_hours", { min: 1, max: 720 }),
+        auto_confirm_days: vInt(sla.auto_confirm_days ?? ds.auto_confirm_days, { min: 1, max: 60 }),
+      },
+    };
+  },
   invite_rules(v) {
     return validateInviteRules(v);
   },
   coin_rules(v) {
     return validateCoinRules(v);
+  },
+  // 会员每周券包（site_config 整键，零迁移）：周一由 T10 给有效会员发放这些券模板
+  vip_weekly(v) {
+    const o = obj(v, "vip_weekly");
+    const ids = Array.isArray(o.coupon_template_ids) ? o.coupon_template_ids : [];
+    if (ids.length > 10) throw new AppError(400, "invalid_request", "每周券包最多 10 张", { field: "vip_weekly.coupon_template_ids" });
+    return {
+      enabled: vBool(o.enabled ?? false, "vip_weekly.enabled"),
+      coupon_template_ids: ids.map((id, i) => vStr(id, `vip_weekly.coupon_template_ids[${i}]`, { max: 36, pattern: UUID36 })),
+    };
   },
   // —— M5 运营换肤：主题预设数组 + 生效指针（均落 site_config，无迁移）——
   theme_poster(v, field, withOnce) {
@@ -448,11 +623,11 @@ export const DEFAULT_CONFIG = {
       chains: [],
     },
   },
-  currency: { base: "CNY" },
+  currency: { base: "CNY", display: "CNY", auto_rate: true },
   default_lang: "zh",
   service: { auto_reply: "客服暂时离线，留言后会尽快回复。", working_hours: "09:00-18:00", offline_notice: "", contact: "", guest_chat_open: true, guest_ip_limit: 20 },
   pages: {},
-  switches: { register_open: true, order_open: true, maintenance: false, vip_coupon_stack: true, invite_reward_trigger: "register", coins: false, installment: false },
+  switches: { register_open: true, order_open: true, maintenance: false, vip_coupon_stack: true, invite_reward_trigger: "register", coins: false, installment: false, home_announce: false, kyc: false, distribution: false, shops: false },
   invite_rules: {
     first_register: { ...OFF_TRIGGER },
     first_order: { ...OFF_TRIGGER, basis: "paid", min_amount_base: 0 },
@@ -462,9 +637,10 @@ export const DEFAULT_CONFIG = {
     note: "",
   },
   coin_rules: {
-    checkin: { base: 0, bonus_schedule: [], cycle_days: 0 },
-    order_reward: { enabled: false, rate_bp: 0, min: 0, max: 0 },
+    checkin: { base: 0, bonus_schedule: [], cycle_days: 0, member: { enabled: false, multiplier_bp: 10000 } },
+    order_reward: { enabled: false, rate_bp: 0, min: 0, max: 0, member: { enabled: false, rate_bp: 0, min: 0, max: 0 } },
     invite_reward: { inviter: 0, invitee: 0 },
+    invite_order_reward: { enabled: false, rate_bp: 0, min: 0, max: 0, member_only: true },
   },
   theme_presets: [],
   active_theme: { preset_id: "default", override: false },
@@ -476,6 +652,12 @@ export const DEFAULT_CONFIG = {
     modules: [],
   },
   withdraw: { enabled: false, min_amount_base: 1, max_amount_base: 999999999999, daily_limit: 1 },
+  vip_weekly: { enabled: false, coupon_template_ids: [] },
+  kyc: { submit_limit: 5, reject_retain_days: 7 },
+  // 文档V 分销返佣参数（默认值单点在 DISTRIBUTION_RULE_DEFAULTS）
+  distribution_rules: { ...DISTRIBUTION_RULE_DEFAULTS },
+  // 店铺代发货市场规则（shop-plan §6；默认值单点在 SHOP_RULE_DEFAULTS，tiers 数组按引用共享但读侧一律经 withShopRuleDefaults 重新归一，不会被改写）
+  shop_rules: { ...SHOP_RULE_DEFAULTS },
 };
 
 // A5 静态页读取端本地化回退：目标语言 → zh → 默认字段
@@ -638,14 +820,14 @@ export async function seedCurrencies(supabase) {
 
 export async function getCurrencies(supabase) {
   const { data, error } = await supabase.from("currencies")
-    .select("code,symbol,name_i18n,rate_scaled,status").eq("status", "on").order("code");
+    .select("code,symbol,name_i18n,rate_scaled,status,updated_at").eq("status", "on").order("code");
   if (error) throw new AppError(500, "internal_error");
   return data ?? [];
 }
 
 export async function getCurrency(supabase, code) {
   const { data } = await supabase.from("currencies")
-    .select("code,symbol,name_i18n,rate_scaled,status").eq("code", code).eq("status", "on").maybeSingle();
+    .select("code,symbol,name_i18n,rate_scaled,status,updated_at").eq("code", code).eq("status", "on").maybeSingle();
   return data ?? null;
 }
 

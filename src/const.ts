@@ -37,6 +37,35 @@ export function baseUnit(): string {
   return baseSymbol || baseCode || "¤";
 }
 
+/**
+ * 买家展示币种：本位币只用于记账，前台金额按展示币种汇率换算。
+ * 未登录访客取站点展示币种；已登录账号取账号币种（与后端 getCurrencyOrBase 同口径）。
+ */
+let displayCode = "";
+let displaySymbol = "";
+let displayRate = 1_000_000;
+export function setDisplayCurrency(code?: string | null, symbol?: string | null, rateScaled?: number | null): void {
+  displayCode = typeof code === "string" && /^[A-Z]{3}$/.test(code) ? code : "";
+  displaySymbol = typeof symbol === "string" && symbol.trim() ? symbol.trim() : displayCode;
+  const r = Number(rateScaled);
+  displayRate = Number.isFinite(r) && r > 0 ? r : 1_000_000;
+}
+export function getDisplayCode(): string {
+  return displayCode || baseCode;
+}
+export function getDisplaySymbol(): string {
+  return displaySymbol || baseSymbol || baseCode;
+}
+/** 本位币「分」→ 展示币种金额文本 */
+export function formatDisplay(cents: number): string {
+  const v = (Number(cents) * displayRate) / 1e6 / 100;
+  return `${getDisplaySymbol()}${v.toFixed(2)}`;
+}
+/** 展示币种「分」→ 本位币「分」：买家在展示币种下输入金额时换回记账口径 */
+export function toBaseCents(displayCents: number): number {
+  return Math.max(0, Math.round((Number(displayCents) * 1e6) / displayRate));
+}
+
 export function displayAmount(cents: number, rateScaled: number, symbol: string): string {
   const v = (cents * rateScaled) / 1e6 / 100;
   return `${symbol}${v.toFixed(2)}`;

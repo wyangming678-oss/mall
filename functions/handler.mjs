@@ -23,8 +23,12 @@ import * as invite from "./invite.mjs";
 import * as coins from "./coins.mjs";
 import * as refunds from "./refunds.mjs";
 import * as withdrawals from "./withdrawals.mjs";
+import * as kyc from "./kyc.mjs";
+import * as distribution from "./distribution.mjs";
+import * as shop from "./shop.mjs";
 import * as notify from "./notify.mjs";
 import * as vip from "./vip.mjs";
+import * as weekly from "./weekly.mjs";
 import * as announcements from "./announcements.mjs";
 import * as chat from "./chat.mjs";
 import * as stats from "./stats.mjs";
@@ -35,28 +39,45 @@ import * as security from "./security.mjs";
 const ZERO_UUID = "00000000-0000-4000-8000-000000000000";
 const LANGS = users.LANGS;
 
+// 语言解析：显式参数 → 账号偏好 → 后台默认语言 → zh。逐级只认白名单内取值，
+// 避免「没登录且没带 lang」时一律落中文，逼前端拿到 default_lang 后再请求第二遍。
+function pickLang(...candidates) {
+  for (const c of candidates) {
+    const v = String(c ?? "").toLowerCase();
+    if (v && LANGS.includes(v)) return v;
+  }
+  return "zh";
+}
+
 // —— S1/S2 站点公开面（可选登录态：有会话则附带 me）——
 async function siteBootstrap({ supabase, request, query }) {
   const principal = await resolvePrincipal(supabase, request);
-  const { config, configVersion } = await getMergedConfig(supabase);
+  const [{ config, configVersion }, currencies] = await Promise.all([
+    getMergedConfig(supabase),
+    getCurrencies(supabase),
+  ]);
   // 运营皮肤：campaign = 当前生效视图（购物端渲染源），config = 默认皮肤（装修编辑器基线）
   // theme_presets / active_theme 属后台内部，绝不下发到公开面
   const campaign = themes.effectiveCampaign(config);
   // 二楼：present 视图随 bootstrap 附带（购物端下拉手势仅在 present=true 挂载）；raw decor:second_floor 仍留在 config 供后台编辑
   const secondFloor = themes.secondFloorView(config, campaign.theme);
   const { theme_presets, active_theme, ...publicConfig } = config;
-  const currencies = await getCurrencies(supabase);
   let me = null;
   if (principal?.type === "user") me = { type: "user", ...(await users.publicUser(supabase, principal.id)) };
   else if (principal?.type === "admin") me = { type: "admin", id: principal.id };
-  const lang = query.lang ?? me?.language ?? "zh";
+  const lang = pickLang(query.lang, me?.language, config.default_lang);
   // 首页横幅/弹窗公告走 S1 附带（文档C 无购物端公告读端点，轮询 config_version 时一并刷新即「发布即生效」）
   // catalog_version：商品/分类/SKU 的指纹，前端 60 秒轮询到变化就自动重取目录（不需要刷新页面）
+  // strings：后台覆盖词条（量很小），并入首包省掉首访一次 site/strings 往返
+  const [catalogVersion, strings, announcementsView] = await Promise.all([
+    catalog.catalogFingerprint(supabase),
+    getStrings(supabase, lang),
+    announcements.visibleAnnouncements(supabase, { lang, userId: me?.type === "user" ? me.id : null }),
+  ]);
   return ok({
-    config: publicConfig, campaign, second_floor: secondFloor, currencies,
-    config_version: configVersion, catalog_version: await catalog.catalogFingerprint(supabase),
-    server_time: new Date().toISOString(), me,
-    announcements: await announcements.visibleAnnouncements(supabase, { lang, userId: me?.type === "user" ? me.id : null }),
+    config: publicConfig, campaign, second_floor: secondFloor, currencies, lang, strings,
+    config_version: configVersion, catalog_version: catalogVersion,
+    server_time: new Date().toISOString(), me, announcements: announcementsView,
   });
 }
 
@@ -67,7 +88,12 @@ async function siteStrings({ supabase, request, query }) {
     const { data } = await supabase.from("users").select("language").eq("id", principal.id).maybeSingle();
     lang = data?.language;
   }
-  lang = (lang ?? "zh").toLowerCase();
+  if (!lang) {
+    // 无显式语言时与 bootstrap 同口径：用后台默认语言，免得首访先按中文取词再请求第二遍
+    const { config } = await getMergedConfig(supabase);
+    lang = pickLang(config.default_lang);
+  }
+  lang = String(lang).toLowerCase();
   if (!LANGS.includes(lang)) return fail("invalid_request", "语言不在白名单", { allowed: LANGS });
   return ok({ lang, strings: await getStrings(supabase, lang) });
 }
@@ -77,14 +103,15 @@ async function sitePage({ supabase, request, query }) {
   const slug = (query.slug ?? "").trim();
   if (!slug) return fail("invalid_request", "缺少 slug");
   const principal = await resolvePrincipal(supabase, request);
+  const { config } = await getMergedConfig(supabase);
   let lang = query.lang;
   if (!lang && principal?.type === "user") {
     const { data } = await supabase.from("users").select("language").eq("id", principal.id).maybeSingle();
     lang = data?.language;
   }
-  lang = (lang ?? "zh").toLowerCase();
+  if (!lang) lang = pickLang(config.default_lang);
+  lang = String(lang).toLowerCase();
   if (!LANGS.includes(lang)) return fail("invalid_request", "语言不在白名单", { allowed: LANGS });
-  const { config } = await getMergedConfig(supabase);
   const page = pageView(config.pages, slug, lang);
   if (!page) return fail("not_found", "页面不存在", { slug }, 404);
   return ok(page);
@@ -176,6 +203,7 @@ const ROUTES = {
   // —— 商品目录（文档C §三 P1–P3 匿名可读；§六.4 PR1–PR4 后台）——
   "catalog/categories": { method: "GET", auth: null, handler: ({ supabase }) => catalog.categoriesList(supabase) },
   "catalog/products": { method: "GET", auth: null, handler: ({ supabase, query }) => catalog.productsList(supabase, query) },
+  "catalog/pinned": { method: "GET", auth: null, handler: ({ supabase, query }) => catalog.catalogPinned(supabase, query) },
   "catalog/brands": { method: "GET", auth: null, handler: ({ supabase, query }) => catalog.catalogBrands(supabase, query) },
   "catalog/product": { method: "GET", auth: null, handler: ({ supabase, query }) => catalog.productDetail(supabase, query) },
 
@@ -256,6 +284,33 @@ const ROUTES = {
   "wallet/withdraw/list": { method: "GET", auth: "user", handler: ({ supabase, principal, query }) => withdrawals.withdrawList(supabase, principal, query) },
   "wallet/withdraw/cancel": { method: "POST", auth: "user", idem: true, handler: ({ supabase, principal, body }) => withdrawals.withdrawCancel(supabase, principal, body) },
 
+  // —— 实名认证 KY1–KY3 + 后台 AN-KY1–KY4（文档U：档A 人工核证件；approve/reject 动的是证件可见性，走 highRisk）——
+  "kyc/submit": { method: "POST", auth: "user", idem: true, handler: ({ supabase, principal, body }) => kyc.kycSubmit(supabase, principal, body) },
+  "kyc/mine": { method: "GET", auth: "user", handler: ({ supabase, principal }) => kyc.kycMine(supabase, principal) },
+  "kyc/cancel": { method: "POST", auth: "user", idem: true, handler: ({ supabase, principal, body }) => kyc.kycCancel(supabase, principal, body) },
+  "admin/kycs": { method: "GET", auth: "admin", handler: ({ supabase, request, query }) => kyc.adminKycList(supabase, request, query) },
+  "admin/kyc/detail": { method: "GET", auth: "admin", handler: ({ supabase, request, query }) => kyc.adminKycDetail(supabase, request, query) },
+  "admin/kyc/approve": { method: "POST", auth: "admin", idem: true, highRisk: true, handler: ({ supabase, request, body }) => kyc.adminKycApprove(supabase, request, body) },
+  "admin/kyc/reject": { method: "POST", auth: "admin", idem: true, highRisk: true, handler: ({ supabase, request, body }) => kyc.adminKycReject(supabase, request, body) },
+
+  // —— 分销返佣 D1 + 后台 AN-D1–AN-D4（文档V：实名通过即分销员，返的是后台已有的货的钱）——
+  // rules/save 走 highRisk：改的是「钱怎么发」+ 全站总开关，与 kyc.approve / 支付配置同口径。
+  "distribution/mine": { method: "GET", auth: "user", handler: ({ supabase, principal }) => distribution.distributionMine(supabase, principal) },
+  "admin/distribution/rules": { method: "GET", auth: "admin", handler: ({ supabase, request }) => distribution.adminDistributionRules(supabase, request) },
+  "admin/distribution/rules/save": { method: "POST", auth: "admin", idem: true, highRisk: true, handler: ({ supabase, request, body }) => distribution.adminSaveDistributionRules(supabase, request, body) },
+  "admin/distribution/distributors": { method: "GET", auth: "admin", handler: ({ supabase, request, query }) => distribution.adminDistributors(supabase, request, query) },
+  "admin/distribution/orders": { method: "GET", auth: "admin", handler: ({ supabase, request, query }) => distribution.adminDistributionOrders(supabase, request, query) },
+
+  // —— 店铺代发货市场 Phase A · 后台代管（shop-plan §8；权限点 shop.manage，默认只 super_admin）——
+  // save/rules/save 走 highRisk：授予卖家 + 改「钱怎么算」（星级门槛/成本折扣/信誉/SLA）+ 全站总开关，与 distribution.rules/save 同口径。
+  "admin/shop/list": { method: "GET", auth: "admin", handler: ({ supabase, request, query }) => shop.adminShops(supabase, request, query) },
+  "admin/shop/detail": { method: "GET", auth: "admin", handler: ({ supabase, request, query }) => shop.adminShopDetail(supabase, request, query) },
+  "admin/shop/save": { method: "POST", auth: "admin", idem: true, highRisk: true, handler: ({ supabase, request, body }) => shop.adminSaveShop(supabase, request, body) },
+  "admin/shop/products/save": { method: "POST", auth: "admin", idem: true, handler: ({ supabase, request, body }) => shop.adminSaveShopProducts(supabase, request, body) },
+  "admin/shop/cost/save": { method: "POST", auth: "admin", idem: true, handler: ({ supabase, request, body }) => shop.adminSaveShopCost(supabase, request, body) },
+  "admin/shop/rules": { method: "GET", auth: "admin", handler: ({ supabase, request }) => shop.adminShopRules(supabase, request) },
+  "admin/shop/rules/save": { method: "POST", auth: "admin", idem: true, highRisk: true, handler: ({ supabase, request, body }) => shop.adminSaveShopRules(supabase, request, body) },
+
   // —— 优惠券 CP1/CP2 + 后台 CY1/CY2/AU4（文档C §四/§六.5；文档B §4）——
   "coupon/my": { method: "GET", auth: "user", handler: ({ supabase, principal, query }) => coupons.couponMy(supabase, principal, query) },
   "coupon/center": { method: "GET", auth: "user", handler: ({ supabase, principal }) => coupons.couponCenter(supabase, principal) },
@@ -276,6 +331,8 @@ const ROUTES = {
   "admin/vip-plan/save": { method: "POST", auth: "admin", idem: true, handler: ({ supabase, request, body }) => vip.adminVipPlanSave(supabase, request, body) },
   "admin/user-vips": { method: "GET", auth: "admin", handler: ({ supabase, request, query }) => vip.adminUserVips(supabase, request, query) },
   "admin/user-vip/grant": { method: "POST", auth: "admin", idem: true, highRisk: true, handler: ({ supabase, request, body }) => vip.adminUserVipGrant(supabase, request, body) },
+  "admin/vip-weekly": { method: "GET", auth: "admin", handler: ({ supabase, request }) => weekly.adminVipWeekly(supabase, request) },
+  "admin/vip-weekly/save": { method: "POST", auth: "admin", idem: true, handler: ({ supabase, request, body }) => weekly.adminVipWeeklySave(supabase, request, body) },
 
   // —— 公告 AN1（文档C §六.6；文档B §9 draft→published→offline + T7）——
   "admin/announcement/save": { method: "POST", auth: "admin", idem: true, handler: ({ supabase, request, body }) => announcements.adminAnnouncementSave(supabase, request, body) },

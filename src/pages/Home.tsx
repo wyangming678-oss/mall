@@ -3,12 +3,13 @@
 // 版式为扁平直角：楼层不套卡片，只靠留白与细分隔线区分（圆角由装修 theme.radius 统一控制，默认 0）
 import { useEffect, useRef, useState, type CSSProperties, type PointerEvent as RPointerEvent } from "react";
 import { useSite } from "../site";
-import { Link, navigate } from "../router";
+import { useSeo, absUrl } from "../seo";
+import { Link, navigate, hrefFor } from "../router";
 import { call, tokenStore } from "../api";
 import { CartLoading } from "../components/CartLoading";
 import { ProductCard, ProductCover } from "../components/ProductCard";
-import { useCatalogProducts } from "../catalog";
-import { formatBase, pickLocalized } from "../const";
+import { useCatalogPinned, useCatalogProducts } from "../catalog";
+import { formatDisplay, pickLocalized } from "../const";
 import { useAssetUrl } from "../components/BrandMark";
 import { SPLASH_SHOWN_KEY } from "./Splash";
 import { Button } from "@/components/ui/button";
@@ -114,13 +115,14 @@ function GradientSlide({ title }: { title: string }) {
   );
 }
 
-function BannerSlide({ item, fallbackTitle }: { item: BannerItem; fallbackTitle: string }) {
+function BannerSlide({ item, fallbackTitle, lang }: { item: BannerItem; fallbackTitle: string; lang: string }) {
   const url = useAssetUrl(item.image_key);
-  const title = item.title ?? fallbackTitle;
+  const label = pickLocalized(item.title_i18n, item.title ?? "", lang);
+  const title = label || fallbackTitle;
   const body = url ? (
     <div className="relative size-full">
       <img src={url} alt={title} className="size-full object-cover" />
-      {item.title && <span className="absolute bottom-2 left-3 bg-black/45 px-2.5 py-1 text-xs text-white">{title}</span>}
+      {label && <span className="absolute bottom-2 left-3 bg-black/45 px-2.5 py-1 text-xs text-white">{title}</span>}
     </div>
   ) : (
     <GradientSlide title={title} />
@@ -129,8 +131,8 @@ function BannerSlide({ item, fallbackTitle }: { item: BannerItem; fallbackTitle:
 }
 
 export function BannerCarousel({ module, siteName }: { module: HomeModule | undefined; siteName: string }) {
-  const { t, tf } = useSite();
-  const slides = (module?.items ?? []).filter((i) => i.image_key || i.title);
+  const { t, tf, lang } = useSite();
+  const slides = (module?.items ?? []).filter((i) => i.image_key || pickLocalized(i.title_i18n, i.title ?? "", lang));
   const count = slides.length;
   const [idx, setIdx] = useState(0);
   // 手动拖动：dragging 期间关掉过渡与自动轮播，drag 是当前跟手的位移（px）
@@ -219,7 +221,7 @@ export function BannerCarousel({ module, siteName }: { module: HomeModule | unde
       >
         {slides.map((s, i) => (
           <div key={`slide-${i}`} className={"aspect-[16/7] w-full shrink-0 sm:aspect-[24/7] " + (count > 1 ? "cursor-grab active:cursor-grabbing" : "")}>
-            <BannerSlide item={s} fallbackTitle={siteName} />
+            <BannerSlide item={s} fallbackTitle={siteName} lang={lang} />
           </div>
         ))}
       </div>
@@ -243,9 +245,9 @@ export function BannerCarousel({ module, siteName }: { module: HomeModule | unde
 /** 圆形功能入口：装修 image_nav 有内容时用配置项，否则用内置真实页面 */
 export function IconNav({ module }: { module: HomeModule | undefined }) {
   const { t, lang } = useSite();
-  const configured = (module?.items ?? []).filter((i) => i.title || i.image_key);
+  const configured = (module?.items ?? []).filter((i) => i.image_key || pickLocalized(i.title_i18n, i.title ?? "", lang));
   const items = configured.length
-    ? configured.map((i) => ({ label: i.title ?? t("home.entry", "入口"), target: i.link ?? "/category", imageKey: i.image_key }))
+    ? configured.map((i) => ({ label: pickLocalized(i.title_i18n, i.title ?? "", lang) || t("home.entry", "入口"), target: i.link ?? "/category", imageKey: i.image_key }))
     : BUILTIN_NAV.map((n) => ({ label: t(n.label_key, n.label), target: n.target, imageKey: null as string | null }));
 
   return (
@@ -281,7 +283,9 @@ export function AnnounceBar({ module, live }: { module: HomeModule | undefined; 
   const { t, lang } = useSite();
   const notices = [
     ...live.map((a) => ({ title: a.title, link: null as string | null })),
-    ...(module?.items ?? []).filter((i) => i.title).map((i) => ({ title: i.title as string, link: i.link })),
+    ...(module?.items ?? [])
+      .map((i) => ({ title: pickLocalized(i.title_i18n, i.title ?? "", lang), link: i.link }))
+      .filter((i) => i.title),
   ];
   const boxRef = useRef<HTMLDivElement>(null);
   const trackRef = useRef<HTMLDivElement>(null);
@@ -453,27 +457,40 @@ export function MiniProductCard({ item }: { item: ProductItem }) {
         <ProductCover imageKey={item.images[0]} alt={title} className="size-full object-cover transition group-hover:scale-[1.03]" />
       </div>
       <p className="mt-1.5 line-clamp-1 text-xs leading-4 text-foreground/80">{title}</p>
-      <span className="mt-0.5 text-xs font-bold text-primary">{item.min_price === null ? "—" : formatBase(item.min_price)}</span>
+      <span className="mt-0.5 text-xs font-bold text-primary">{item.min_price === null ? "—" : formatDisplay(item.min_price)}</span>
     </Link>
   );
 }
 
-/** 图文楼层（activity / brand_story 等）：配置了图片才占位，不编造内容 */
+/** 图文楼层（activity / brand_story 等）：四块横排的紧凑模块。
+ *  brand_story 是品牌专区：只出字标（logo 位），不再使用商品图。 */
 export function ImageFloor({ module }: { module: HomeModule }) {
   const { t, lang } = useSite();
-  const tiles = module.items.filter((i) => i.image_key || i.title);
+  const tiles = module.items
+    .map((i) => ({ ...i, label: pickLocalized(i.title_i18n, i.title ?? "", lang) }))
+    .filter((i) => i.image_key || i.label)
+    .slice(0, 4);
   if (!tiles.length) return null;
+  const isBrand = module.module === "brand_story";
   return (
     <section className="border-t border-border/70 pt-3">
       <SectionTitle title={moduleTitle(module, t, lang)} more="/category" />
-      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+      <div className="grid grid-cols-4 gap-2">
         {tiles.map((tile, i) => (
-          <Link key={i} to={tile.link ?? "/category"} className="group relative aspect-[4/3] overflow-hidden bg-muted">
-            {tile.image_key ? <FloorImage imageKey={tile.image_key} alt={tile.title ?? ""} /> : (
-              <span className="grid size-full place-items-center brand-gradient text-sm font-medium text-white">{tile.title}</span>
+          <Link
+            key={i}
+            to={tile.link ?? "/category"}
+            className="group relative aspect-[4/3] overflow-hidden border bg-card transition hover:border-primary sm:aspect-[3/2]"
+          >
+            {isBrand || !tile.image_key ? (
+              <span className="grid size-full place-items-center px-1 text-center text-xs font-bold tracking-wide text-foreground/80 group-hover:text-primary sm:text-sm">
+                {tile.label}
+              </span>
+            ) : (
+              <FloorImage imageKey={tile.image_key} alt={tile.label} />
             )}
-            {tile.title && tile.image_key && (
-              <span className="absolute bottom-1.5 left-2 bg-black/45 px-2 py-0.5 text-xs text-white">{tile.title}</span>
+            {tile.label && tile.image_key && !isBrand && (
+              <span className="absolute bottom-1 left-1 bg-black/45 px-1.5 py-0.5 text-[10px] text-white">{tile.label}</span>
             )}
           </Link>
         ))}
@@ -562,10 +579,30 @@ function PullPeek({ pull, hint }: { pull: number; hint: string }) {
 }
 
 export function HomePage() {
-  const { config, campaign, ready, failed, refresh, announcements, secondFloor, lang, t } = useSite();
+  const { config, campaign, ready, failed, refresh, announcements, secondFloor, lang, t, tf } = useSite();
   const [timedOut, setTimedOut] = useState(false);
   const [attempt, setAttempt] = useState(0);
-  const catalog = useCatalogProducts({});
+  // 首页要铺约 100 件：limit=100 一次拉全，mix 让各分类轮转出现（价格/品类都散开）
+  const catalog = useCatalogProducts({ limit: 100, sort: "mix" });
+  const pinned = useCatalogPinned("home");
+
+  const siteName = config?.brand.site_name ?? "";
+  useSeo({
+    title: siteName || undefined,
+    description: tf("seo.home_desc", { site: siteName }, ""),
+    path: "/",
+    jsonLd: siteName ? {
+      "@context": "https://schema.org",
+      "@type": "WebSite",
+      name: siteName,
+      url: absUrl(hrefFor("/")),
+      potentialAction: {
+        "@type": "SearchAction",
+        target: `${absUrl(hrefFor("/search"))}?q={search_term_string}`,
+        "query-input": "required name=search_term_string",
+      },
+    } : null,
+  });
 
   // 二楼下拉手势（E-1/E-2）：仅在生效视图 present=true 且未降低动效时挂载监听
   const sfPresent = secondFloor?.present === true;
@@ -655,10 +692,12 @@ export function HomePage() {
     void refresh();
   };
 
-  // 商品楼层按模块顺序切片，避免同一商品在两个楼层重复出现
+  // 勾选「首页」投放位的商品排在楼层最前；其余仍按目录顺序，避免同一商品在两个楼层重复出现
+  const pinnedIds = new Set(pinned.map((p) => p.id));
+  const floorItems = [...pinned, ...catalog.items.filter((p) => !pinnedIds.has(p.id))];
   let cursor = 0;
   const take = (n: number) => {
-    const slice = catalog.items.slice(cursor, cursor + n);
+    const slice = floorItems.slice(cursor, cursor + n);
     cursor += slice.length;
     return slice;
   };
@@ -669,6 +708,10 @@ export function HomePage() {
     if (m.module === "hot") return { m, products: take(8) };
     return { m, products: [] as ProductItem[] };
   });
+  // 楼层头部已展示的商品不再在「全部商品」里重复；两者合计约 100 件
+  const headIds = new Set(floors.flatMap((f) => f.products.map((p) => p.id)));
+  const restProducts = catalog.items.filter((p) => !headIds.has(p.id));
+  const shownCount = headIds.size + restProducts.length;
 
   return (
     <div className="mx-auto flex w-full max-w-6xl flex-col gap-4 px-4 py-4 md:gap-6 md:py-6">
@@ -698,7 +741,10 @@ export function HomePage() {
           {sfPresent && <SecondFloorEntry title={sfTitle} hint={sfHint} />}
           <BannerCarousel module={moduleOf("banner")} siteName={config?.brand?.site_name ?? "ChicCart"} />
           <IconNav module={moduleOf("image_nav")} />
-          <AnnounceBar module={moduleOf("announce")} live={announcements.banner} />
+          {/* 公告栏默认隐藏：switches.home_announce 打开后才出（公告表 banner + 装修 announce 文案一起受控） */}
+          {config?.switches?.home_announce === true && moduleOf("announce") && (
+            <AnnounceBar module={moduleOf("announce")} live={announcements.banner} />
+          )}
           {config?.switches?.installment === true && <InstallmentEntry />}
           <HomePopups items={announcements.popup} poster={campaign?.posters?.daily_popup} />
 
@@ -729,6 +775,19 @@ export function HomePage() {
           })}
 
           {catalog.error && <p className="border-t border-border/70 bg-muted/60 px-3 py-6 text-center text-sm text-muted-foreground">{catalog.error}</p>}
+
+          {restProducts.length > 0 && (
+            <section className="border-t border-border/70 pt-3">
+              <SectionTitle
+                title={`${t("home.all_products", "全部商品")} · ${tf("home.products_n", { n: shownCount }, "共 {n} 件好物")}`}
+                more="/category"
+              />
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
+                {restProducts.map((p) => <ProductCard key={p.id} item={p} />)}
+              </div>
+            </section>
+          )}
+          {catalog.loading && <p className="py-2 text-center text-sm text-muted-foreground">{t("common.loading", "加载中…")}</p>}
         </>
       )}
     </div>

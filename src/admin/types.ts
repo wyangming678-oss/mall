@@ -33,6 +33,8 @@ export interface UserRow {
   created_at: string;
   has_payment_password?: boolean;
   coupon_unused?: number;
+  // 当前有效会员权益的到期时刻；null/缺字段 = 普通用户
+  vip_expire_at?: string | null;
   // 需 user.ip_view 才会由后端下发；无权限时字段缺失
   register_ip?: string | null;
   last_login_ip?: string | null;

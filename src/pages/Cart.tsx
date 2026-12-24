@@ -3,7 +3,7 @@ import { useState } from "react";
 import { call, newIdem } from "../api";
 import { Link, navigate, RedirectTo } from "../router";
 import { useSite } from "../site";
-import { formatBase, pickLocalized } from "../const";
+import { formatDisplay, pickLocalized } from "../const";
 import { CartLoading } from "../components/CartLoading";
 import { ProductCover } from "../components/ProductCard";
 import { announceCartChange, CART_REASON_TEXT, shopErr, useLoader, type CartItem, type CartResult } from "../trade";
@@ -64,7 +64,7 @@ function ItemRow({ item, onChanged, busy, setBusy }: {
           </p>
         )}
         <div className="mt-1 flex flex-wrap items-center gap-3">
-          <span className="text-sm font-bold text-primary">{formatBase(price)}</span>
+          <span className="text-sm font-bold text-primary">{formatDisplay(price)}</span>
           <span className={"flex items-center rounded-md border " + (dead ? "opacity-50" : "")}>
             <button
               type="button"
@@ -80,7 +80,7 @@ function ItemRow({ item, onChanged, busy, setBusy }: {
               onClick={() => void patch({ quantity: item.quantity + 1 })}
             >＋</button>
           </span>
-          <span className="text-xs text-muted-foreground">{t("cart.subtotal", "小计")} {formatBase(price * item.quantity)}</span>
+          <span className="text-xs text-muted-foreground">{t("cart.subtotal", "小计")} {formatDisplay(price * item.quantity)}</span>
           <button
             type="button"
             className="ml-auto text-xs text-muted-foreground underline hover:text-destructive"
@@ -175,7 +175,7 @@ export function CartPage() {
 
       <div className="sticky bottom-0 -mx-4 mt-2 flex flex-wrap items-center gap-3 border-t bg-card/95 px-4 py-3 backdrop-blur">
         <span className="text-sm">{t("cart.total", "合计")}</span>
-        <span className="text-xl font-bold text-primary">{formatBase(summary?.selected_amount_base ?? 0)}</span>
+        <span className="text-xl font-bold text-primary">{formatDisplay(summary?.selected_amount_base ?? 0)}</span>
         {!orderOpen && <span className="text-xs text-destructive">{t("cart.order_closed", "下单功能暂未开放")}</span>}
         <button
           type="button"

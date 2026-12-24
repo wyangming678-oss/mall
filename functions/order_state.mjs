@@ -2,7 +2,8 @@
 import { AppError } from "./errors.mjs";
 import { emit } from "./notify.mjs";
 import { onOrderCompleted } from "./invite.mjs";
-import { coinOrderReward } from "./coins.mjs";
+import { coinOrderReward, inviteOrderCoinReward } from "./coins.mjs";
+import { onOrderCompletedReward } from "./distribution.mjs";
 import { nowIso } from "./validate.mjs";
 
 // 文档B §1.4 合法组合矩阵（REFUNDING/REFUNDED 的物流维按实际保留，故用前缀匹配）
@@ -130,11 +131,28 @@ export async function settleComplete(supabase, { order, operatorType, operatorId
   try {
     coinReward = await coinOrderReward(supabase, next);
   } catch { /* 返币异常不阻断主流程 */ }
+  // 下级下单 → 直接上级抽成（文档P 会员权益，单级）：与买家返币各自独立兜异常，
+  // 任一侧抛错都不能让另一侧漏发（两笔幂等键不同，重放时只会补上缺的那一笔）
+  let inviterReward = null;
+  try {
+    inviterReward = await inviteOrderCoinReward(supabase, next);
+  } catch { /* 分成异常不阻断主流程 */ }
+  // 分销返现（文档V V29：完结才发；V25 要上级实名已过）：幂等键 dist:order:<订单id>，
+  // 与分期结清处（payments.settleInstallment）共用同一把锁 ⇒ 两处都调也只落一笔
+  let distReward = null;
+  try {
+    distReward = await onOrderCompletedReward(supabase, next);
+  } catch { /* 返佣异常不阻断主流程，重放补发 */ }
   return {
     completed: true,
     order: next,
     invite_reward_registered: invited.created === true,
     coin_reward_granted: coinReward?.granted === true,
     coin_reward_amount: coinReward?.reward_amount ?? 0,
+    inviter_coin_granted: inviterReward?.granted === true,
+    inviter_coin_amount: inviterReward?.reward_amount ?? 0,
+    dist_reward_granted: distReward?.granted === true,
+    dist_reward_amount: distReward?.reward_base ?? 0,
+    dist_reward_reason: distReward?.reason ?? null,
   };
 }

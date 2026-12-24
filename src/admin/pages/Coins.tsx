@@ -22,9 +22,10 @@ const asInt = (v: string): number => {
 
 interface BonusStep { streak: number; bonus: number }
 interface CoinRules {
-  checkin: { base: number; bonus_schedule: BonusStep[]; cycle_days: number };
-  order_reward: { enabled: boolean; rate_bp: number; min: number; max: number };
+  checkin: { base: number; bonus_schedule: BonusStep[]; cycle_days: number; member: { enabled: boolean; multiplier_bp: number } };
+  order_reward: { enabled: boolean; rate_bp: number; min: number; max: number; member: { enabled: boolean; rate_bp: number; min: number; max: number } };
   invite_reward: { inviter: number; invitee: number };
+  invite_order_reward: { enabled: boolean; rate_bp: number; min: number; max: number; member_only: boolean };
 }
 interface CoinItemAdmin {
   id: string; item_type: string; title: string; title_i18n: Record<string, string> | null;
@@ -67,6 +68,8 @@ function RulesEditor({ onSaved }: { onSaved: () => void }) {
     e.preventDefault();
     if (!rules) return;
     if (rules.order_reward.min > rules.order_reward.max) { setError("返币下限不得大于上限"); return; }
+    if (rules.order_reward.member.min > rules.order_reward.member.max) { setError("会员返币下限不得大于上限"); return; }
+    if (rules.invite_order_reward.min > rules.invite_order_reward.max) { setError("邀请返币下限不得大于上限"); return; }
     setError(""); setMsg("");
     await run(async () => {
       try {
@@ -123,6 +126,24 @@ function RulesEditor({ onSaved }: { onSaved: () => void }) {
             </div>
           ))}
         </div>
+        <div className="flex flex-col gap-3 border-t pt-3">
+          <label className="flex items-center gap-3 text-sm">
+            <Switch
+              checked={rules.checkin.member.enabled}
+              onCheckedChange={(v) => patch({ checkin: { ...rules.checkin, member: { ...rules.checkin.member, enabled: v } } })} />
+            会员签到加倍（仅会员账户生效，非会员按上面的基础值）
+          </label>
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            <label className="flex flex-col gap-1">
+              <span className="text-sm">会员倍率（万分比，20000=2 倍）</span>
+              <Input type="number" min={0} max={100000} value={rules.checkin.member.multiplier_bp}
+                onChange={(e) => patch({ checkin: { ...rules.checkin, member: { ...rules.checkin.member, multiplier_bp: asInt(e.target.value) } } })} />
+            </label>
+            <p className="self-end text-xs text-muted-foreground">
+              当前倍率下会员每日签到约 {Math.round((rules.checkin.base * rules.checkin.member.multiplier_bp) / 10000)} 金币（基础值 × 倍率，连签加成同倍）。
+            </p>
+          </div>
+        </div>
       </section>
 
       <section className="flex flex-col gap-3 border-t pt-4">
@@ -145,6 +166,36 @@ function RulesEditor({ onSaved }: { onSaved: () => void }) {
           </label>
         </div>
         <p className="text-xs text-muted-foreground">返币在订单「已完成」时触发，退款窗口已关闭，无需撤币。</p>
+        <div className="flex flex-col gap-3 border-t pt-3">
+          <label className="flex items-center gap-3 text-sm">
+            <Switch
+              checked={rules.order_reward.member.enabled}
+              onCheckedChange={(v) => patch({ order_reward: { ...rules.order_reward, member: { ...rules.order_reward.member, enabled: v } } })} />
+            会员返币档（会员账户下单时改用下面这一档，非会员仍用上面的档）
+          </label>
+          <div className="grid gap-3 sm:grid-cols-3">
+            <label className="flex flex-col gap-1">
+              <span className="text-sm">会员返币比例（万分比，1000=10%）</span>
+              <Input type="number" min={0} max={10000} value={rules.order_reward.member.rate_bp}
+                onChange={(e) => patch({ order_reward: { ...rules.order_reward, member: { ...rules.order_reward.member, rate_bp: asInt(e.target.value) } } })} />
+            </label>
+            <label className="flex flex-col gap-1">
+              <span className="text-sm">会员单笔下限</span>
+              <Input type="number" min={0} value={rules.order_reward.member.min}
+                onChange={(e) => patch({ order_reward: { ...rules.order_reward, member: { ...rules.order_reward.member, min: asInt(e.target.value) } } })} />
+            </label>
+            <label className="flex flex-col gap-1">
+              <span className="text-sm">会员单笔上限</span>
+              <Input type="number" min={0} value={rules.order_reward.member.max}
+                onChange={(e) => patch({ order_reward: { ...rules.order_reward, member: { ...rules.order_reward.member, max: asInt(e.target.value) } } })} />
+            </label>
+          </div>
+          <p className={rules.order_reward.member.enabled && rules.order_reward.member.max === 0 ? "text-xs text-destructive" : "text-xs text-muted-foreground"}>
+            {rules.order_reward.member.enabled && rules.order_reward.member.max === 0
+              ? "会员单笔上限填了 0：返币会被封顶在 0（等于不发）。要么把上限改成需要的数额，要么关掉会员返币档。"
+              : `当前档：每消费 1 单位本位币返 ${(rules.order_reward.member.rate_bp / 100).toFixed(2)}% 金币，结果再夹在 [${rules.order_reward.member.min}, ${rules.order_reward.member.max}] 之间。`}
+          </p>
+        </div>
       </section>
 
       <section className="flex flex-col gap-3 border-t pt-4">
@@ -160,6 +211,41 @@ function RulesEditor({ onSaved }: { onSaved: () => void }) {
           </label>
         </div>
         <p className="text-xs text-muted-foreground">与「邀请奖励类型=coin」配合使用：奖励类型选金币时按此数额到账。</p>
+      </section>
+
+      <section className="flex flex-col gap-3 border-t pt-4">
+        <label className="flex items-center gap-3 text-sm">
+          <Switch
+            checked={rules.invite_order_reward.enabled}
+            onCheckedChange={(v) => patch({ invite_order_reward: { ...rules.invite_order_reward, enabled: v } })} />
+          下级下单分成（下级订单完成后，按下级实付比例给直接上级返金币）
+        </label>
+        <div className="grid gap-3 sm:grid-cols-3">
+          <label className="flex flex-col gap-1">
+            <span className="text-sm">分成比例（万分比，5000=50%）</span>
+            <Input type="number" min={0} max={10000} value={rules.invite_order_reward.rate_bp}
+              onChange={(e) => patch({ invite_order_reward: { ...rules.invite_order_reward, rate_bp: asInt(e.target.value) } })} />
+          </label>
+          <label className="flex flex-col gap-1">
+            <span className="text-sm">单笔下限</span>
+            <Input type="number" min={0} value={rules.invite_order_reward.min}
+              onChange={(e) => patch({ invite_order_reward: { ...rules.invite_order_reward, min: asInt(e.target.value) } })} />
+          </label>
+          <label className="flex flex-col gap-1">
+            <span className="text-sm">单笔上限</span>
+            <Input type="number" min={0} value={rules.invite_order_reward.max}
+              onChange={(e) => patch({ invite_order_reward: { ...rules.invite_order_reward, max: asInt(e.target.value) } })} />
+          </label>
+        </div>
+        <label className="flex items-center gap-3 text-sm">
+          <Switch
+            checked={rules.invite_order_reward.member_only}
+            onCheckedChange={(v) => patch({ invite_order_reward: { ...rules.invite_order_reward, member_only: v } })} />
+          只有会员上级才分成（关掉后任何有下级的账户完成订单都分成）
+        </label>
+        <p className="text-xs text-muted-foreground">
+          只给直接上级一层，不往上追；下级订单完成时下级自己的返币照常发，两笔互不影响。
+        </p>
       </section>
 
       {error && <p className="text-sm text-destructive">{error}</p>}

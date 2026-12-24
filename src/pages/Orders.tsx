@@ -3,13 +3,13 @@ import { useEffect, useState } from "react";
 import { call } from "../api";
 import { Link, navigate, RedirectTo, useQuery } from "../router";
 import { useSite } from "../site";
-import { formatBase, getBaseCode } from "../const";
+import { getBaseCode } from "../const";
 import { CartLoading } from "../components/CartLoading";
 import { SubHeader } from "../components/SubHeader";
 import { ProductCover } from "../components/ProductCard";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { DISPLAY_TEXT, ORDER_STATUS_TEXT, fmtTime, lazyTick, useDeadline, type OrderLine, type OrderRow } from "../trade";
+import { DISPLAY_TEXT, ORDER_STATUS_TEXT, fmtTime, lazyTick, money, symbolOf, useDeadline, type OrderLine, type OrderRow } from "../trade";
 
 interface OrderPage {
   offset: number;
@@ -31,7 +31,9 @@ const TABS: [string, string, string][] = [
 ];
 
 function OrderCard({ order }: { order: OrderRow & { items: OrderLine[]; item_count: number } }) {
-  const { t, tf } = useSite();
+  const { t, tf, currencies } = useSite();
+  // 订单金额一律按「下单时的币种快照」出，不随站点展示币种改动历史单
+  const symbol = symbolOf(currencies, order.currency_code);
   const pay = order.status_display === "pending_payment";
   const { text } = useDeadline(pay || order.status_display === "payment_rejected" ? order.payment_deadline : null, order.expired === true);
   const badge = order.status_display === "pending_review"
@@ -55,13 +57,13 @@ function OrderCard({ order }: { order: OrderRow & { items: OrderLine[]; item_cou
               <Link to={`/product?id=${line.product_id}`} className="truncate text-sm hover:text-primary">{line.title_snapshot}</Link>
               <span className="text-xs text-muted-foreground">{line.spec_snapshot} · ×{line.quantity}</span>
             </span>
-            <span className="text-sm">{formatBase(line.price_base_snapshot)}</span>
+            <span className="text-sm">{money(line.currency_price_snapshot, symbol)}</span>
           </li>
         ))}
       </ul>
       <div className="flex flex-wrap items-center gap-3 border-t pt-3 text-sm">
         <span className="text-muted-foreground">{tf("orders.item_count", { n: order.item_count }, "共 {n} 种")}</span>
-        <span>{t("orders.paid", "实付")} <b className="text-primary">{formatBase(order.actual_paid_amount_base)}</b>
+        <span>{t("orders.paid", "实付")} <b className="text-primary">{money(order.currency_actual_amount, symbol)}</b>
           {order.currency_code !== getBaseCode() ? <span className="ml-1 text-xs text-muted-foreground">{tf("common.paren", { v: order.currency_name_snapshot ?? order.currency_code }, "（{v}）")}</span> : null}
         </span>
         <div className="ml-auto flex gap-2">

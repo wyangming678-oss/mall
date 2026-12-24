@@ -1,16 +1,31 @@
 import { useEffect, useState } from "react";
 import { call, newIdem } from "../api";
-import { usePath, useQuery, Link, navigate } from "../router";
+import { usePath, useQuery, Link, navigate, hrefFor } from "../router";
 import { useSite } from "../site";
-import { formatBase, pickLocalized } from "../const";
+import { formatDisplay, pickLocalized } from "../const";
 import { brandText, tagText } from "../tagL10n";
 import { CartLoading } from "../components/CartLoading";
-import { ProductCover } from "../components/ProductCard";
+import { ProductCover, Stars } from "../components/ProductCard";
+import { useAssetUrl } from "../components/BrandMark";
+import { useSeo, absUrl } from "../seo";
 import { ReviewSection } from "../components/ReviewSection";
+import { ImageViewer } from "../components/ImageViewer";
+import { ShareSheet } from "../components/ShareSheet";
 import { resolveAssetUrl } from "../components/BrandMark";
 import { announceCartChange, shopErr } from "../trade";
 import type { WishlistStatusResult } from "../trade";
-import type { ProductDetailResult } from "../catalog";
+import type { ProductDetailResult, ProductFull, ProductSku } from "../catalog";
+
+/**
+ * 抓取批次把规格轴写在 products.extra（后台当通用 jsonb 原样存）。
+ * 数据不全 —— 没轴、或有 SKU 对不上属性 —— 就回落到原来那一排芯片，不硬撑。
+ */
+function readAxes(product: ProductFull, skus: ProductSku[]) {
+  const axes = (product.extra?.axes ?? []).filter((a) => a?.name && Array.isArray(a.values) && a.values.length > 0);
+  const attrs = product.extra?.sku_attrs ?? {};
+  if (!axes.length || !skus.length || skus.some((s) => !attrs[s.spec_name])) return null;
+  return { axes, attrs };
+}
 
 function SkuRow({ sku, active, onSelect }: { sku: ProductDetailResult["skus"][number]; active: boolean; onSelect: () => void }) {
   const { lang, t, tf } = useSite();
@@ -29,8 +44,8 @@ function SkuRow({ sku, active, onSelect }: { sku: ProductDetailResult["skus"][nu
     >
       <span className="font-medium">{spec}</span>
       <span className="text-xs text-muted-foreground">
-        {formatBase(sku.price_base)}
-        {sku.original_price_base ? <s className="ml-1 opacity-70">{formatBase(sku.original_price_base)}</s> : null}
+        {formatDisplay(sku.price_base)}
+        {sku.original_price_base ? <s className="ml-1 opacity-70">{formatDisplay(sku.original_price_base)}</s> : null}
         {" · "}
         {oos ? t("product.oos", "缺货") : tf("product.stock", { n: sku.available_stock }, "库存 {n}")}
       </span>
@@ -49,6 +64,8 @@ export function ProductPage() {
   const [skuIdx, setSkuIdx] = useState(0);
   const [qty, setQty] = useState(1);
   const [galleryIdx, setGalleryIdx] = useState(0);
+  const [viewerOpen, setViewerOpen] = useState(false);
+  const [shareOpen, setShareOpen] = useState(false);
   const [cartMsg, setCartMsg] = useState("");
   const [cartErr, setCartErr] = useState("");
   const [adding, setAdding] = useState(false);
@@ -66,7 +83,7 @@ export function ProductPage() {
     }
     let alive = true;
     void call<ProductDetailResult>("catalog/product", { query: { id } })
-      .then((r) => { if (alive) { setData(r); setSkuIdx(0); setQty(1); setGalleryIdx(0); setStatus("ok"); } })
+      .then((r) => { if (alive) { setData(r); setSkuIdx(0); setQty(1); setGalleryIdx(0); setViewerOpen(false); setShareOpen(false); setStatus("ok"); } })
       .catch((e: unknown) => {
         if (!alive) return;
         setErrMsg(e instanceof Error && e.message ? e.message : t("product.load_failed", "商品加载失败"));
@@ -86,6 +103,40 @@ export function ProductPage() {
       .catch(() => { if (alive) setFavorited(false); });
     return () => { alive = false; };
   }, [status, favProductId, user]);
+
+  // SEO 必须在早返回之前调用（Hook 顺序不能随 loading/error 变），数据没到时传空由 hook 自行跳过
+  const seoTitle = data ? pickLocalized(data.product.title_i18n, data.product.title, lang) : "";
+  const seoDesc = data ? pickLocalized(data.product.description_i18n, data.product.description, lang) : "";
+  const seoCover = useAssetUrl(data?.product.images?.[0] ?? null);
+  const seoPrice = data ? Math.min(...data.skus.map((s) => Number(s.price_base))) : NaN;
+  useSeo({
+    title: seoTitle ? `${seoTitle}${config?.brand.site_name ? ` · ${config.brand.site_name}` : ""}` : undefined,
+    description: seoDesc ? seoDesc.replace(/\s+/g, " ") : undefined,
+    image: seoCover,
+    path: data ? `/product?id=${data.product.id}` : undefined,
+    type: "product",
+    // 下架/不存在/读失败都落到同一个错误页，别让爬虫把它当成商品收录
+    noindex: status === "error",
+    jsonLd: !data || !seoTitle ? null : {
+      "@context": "https://schema.org",
+      "@type": "Product",
+      name: seoTitle,
+      description: seoDesc.replace(/\s+/g, " ").slice(0, 300) || undefined,
+      image: seoCover ? [seoCover] : undefined,
+      brand: { "@type": "Brand", name: data.product.brand || config?.brand.site_name || undefined },
+      sku: data.skus[0]?.sku_code,
+      offers: Number.isFinite(seoPrice) ? {
+        "@type": "Offer",
+        price: (seoPrice / 100).toFixed(2),
+        priceCurrency: config?.currency?.base || undefined,
+        availability: data.skus.some((s) => s.available_stock > 0) ? "https://schema.org/InStock" : "https://schema.org/OutOfStock",
+        url: absUrl(hrefFor(`/product?id=${data.product.id}`)),
+      } : undefined,
+      aggregateRating: data.product.rating_avg && data.product.rating_count
+        ? { "@type": "AggregateRating", ratingValue: data.product.rating_avg, reviewCount: data.product.rating_count }
+        : undefined,
+    },
+  });
 
   if (status === "loading") {
     return (
@@ -109,13 +160,42 @@ export function ProductPage() {
   const desc = pickLocalized(product.description_i18n, product.description, lang);
   const catName = category ? pickLocalized(category.name_i18n, category.name, lang) : null;
   const sku = skus[skuIdx] ?? null;
-  const images = product.images.length ? product.images : [null];
+  const picker = readAxes(product, skus);
+  const axes = picker?.axes ?? [];
+  const attrsOf = (s: ProductSku | null) => (s && picker ? picker.attrs[s.spec_name] ?? {} : {});
+  const curAttrs = attrsOf(sku);
+  /** 当前已选规格下，把某根轴换成某个值能命中的 SKU 下标；命不中（原站没这个组合）返回 -1 */
+  const skuIdxFor = (axisName: string, value: string) => {
+    if (!picker) return -1;
+    return skus.findIndex((s) => {
+      const at = attrsOf(s);
+      return axes.every((a) => (a.name === axisName ? at[a.name] === value : at[a.name] === curAttrs[a.name]));
+    });
+  };
+  // 原站常有缺格的组合（墨黑只配 XL、XL 又只在墨黑下卖），若按「当前组合命不中」就置灰，
+  // 选中的值会把另一根轴锁死，两个值各自都点不动 => 永久买不到。故置灰只看「这个值本身有没有有售的规格」，
+  // 点下去命不中精确组合时退到含该值的第一个有售规格，让另一根轴跟着挪。
+  const canPick = (axisName: string, value: string) =>
+    !!picker && skus.some((s) => attrsOf(s)[axisName] === value && s.available_stock > 0);
+  const pickIdxFor = (axisName: string, value: string) => {
+    const exact = skuIdxFor(axisName, value);
+    if (exact >= 0) return exact;
+    return skus.findIndex((s) => attrsOf(s)[axisName] === value && s.available_stock > 0);
+  };
+  // 规格对图：命中当前规格就换成它自己那组图（抓取时按图片组配对），没有对图才用商品总图集
+  const specKeys = (sku ? product.extra?.sku_images?.[sku.spec_name] ?? [] : []).filter(Boolean);
+  const gallery = (specKeys.length ? specKeys : product.images).filter(Boolean);
+  const images = gallery.length ? gallery : [null];
+  const gi = Math.min(galleryIdx, images.length - 1);
   // 与商品卡同一口径：后台手填优先，已售留空时函数侧已回落到各规格销量合计
   const rating = typeof product.rating_avg === "number" && product.rating_avg > 0 ? product.rating_avg : null;
   const sold = Number(product.sold_total ?? 0);
   const inst = config?.switches?.installment === true && product.installment?.enabled ? product.installment : null;
   const orderOpen = config?.switches?.order_open !== false;
   const canBuy = !!sku && sku.available_stock >= qty && sku.available_stock > 0;
+  // 分享：链接要绝对地址（社媒/系统面板都在站外打开），文案带上当前规格的价格，图片取正在看的那张
+  const shareUrl = absUrl(hrefFor(`/product?id=${product.id}`));
+  const shareText = sku ? `${title} ${formatDisplay(sku.price_base)}` : title;
 
   async function addToCart(then: "cart" | "checkout") {
     if (!sku || !canBuy) return;
@@ -169,20 +249,35 @@ export function ProductPage() {
       </nav>
 
       <div className="grid gap-6 rounded-2xl border bg-card p-4 md:grid-cols-2 sm:p-6">
-        <div className="flex flex-col gap-3">
-          <div className="grid aspect-square place-items-center overflow-hidden rounded-2xl border bg-muted">
-            <ProductImage imageKey={images[galleryIdx] ?? null} alt={title} />
-          </div>
+        <div className="flex min-w-0 flex-col gap-3">
+          <button
+            type="button"
+            onClick={() => setViewerOpen(true)}
+            disabled={!images[gi]}
+            aria-label={t("product.view_large", "查看大图")}
+            className="relative grid aspect-square w-full place-items-center overflow-hidden rounded-2xl border bg-muted transition disabled:cursor-default"
+          >
+            <ProductCover imageKey={images[gi] ?? null} alt={title} className="size-full object-contain" />
+            {images[gi] && (
+              <span className="pointer-events-none absolute bottom-2 right-2 flex items-center gap-1 rounded-md bg-black/55 px-1.5 py-0.5 text-[11px] text-white">
+                <svg viewBox="0 0 24 24" className="size-3.5" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden>
+                  <circle cx="11" cy="11" r="6" />
+                  <path d="M20 20l-3.7-3.7M9 11h4M11 9v4" strokeLinecap="round" />
+                </svg>
+                {t("product.view_large", "查看大图")}
+              </span>
+            )}
+          </button>
           {images.length > 1 && (
             <div className="flex gap-2 overflow-x-auto">
               {images.map((k, i) => (
-                <Thumb key={k ?? i} imageKey={k} active={i === galleryIdx} onPick={() => setGalleryIdx(i)} />
+                <Thumb key={`${sku?.id ?? "x"}-${k ?? i}`} index={i} imageKey={k} active={i === gi} onPick={() => setGalleryIdx(i)} />
               ))}
             </div>
           )}
         </div>
 
-        <div className="flex flex-col gap-4">
+        <div className="flex min-w-0 flex-col gap-4">
           <div>
             {product.brand && (
               <Link to={`/category?brand=${encodeURIComponent(product.brand)}`} className="text-sm font-medium text-primary hover:underline">
@@ -199,9 +294,9 @@ export function ProductPage() {
             {(rating !== null || sold > 0) && (
               <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-muted-foreground">
                 {rating !== null && (
-                  <span className="flex items-center gap-0.5 text-primary">
-                    <svg viewBox="0 0 24 24" className="size-3" fill="currentColor" aria-hidden><path d="M12 3l2.6 5.4 5.9.8-4.3 4.1 1 5.9-5.2-2.8-5.2 2.8 1-5.9L3.5 9.2l5.9-.8L12 3z" /></svg>
-                    {rating.toFixed(1)}
+                  <span className="flex items-center gap-1">
+                    <Stars value={rating} />
+                    <span className="text-primary">{rating.toFixed(1)}</span>
                     {product.rating_count ? tf("card.rating_n", { n: product.rating_count }, "({n})") : ""}
                   </span>
                 )}
@@ -212,8 +307,8 @@ export function ProductPage() {
 
           <div className="rounded-xl bg-muted px-4 py-3">
             <div className="flex flex-wrap items-baseline gap-2">
-              <span className="text-2xl font-bold text-primary">{sku ? formatBase(sku.price_base) : "—"}</span>
-              {sku?.original_price_base && <s className="text-sm text-muted-foreground">{formatBase(sku.original_price_base)}</s>}
+              <span className="text-2xl font-bold text-primary">{sku ? formatDisplay(sku.price_base) : "—"}</span>
+              {sku?.original_price_base && <s className="text-sm text-muted-foreground">{formatDisplay(sku.original_price_base)}</s>}
             </div>
             <p className="mt-1 text-xs text-muted-foreground">
               {sku ? tf("product.available_n", { n: sku.available_stock }, "可售 {n} 件") : t("product.pick_spec", "请选择规格")}
@@ -233,40 +328,93 @@ export function ProductPage() {
           {skus.length > 0 && (
             <div className="flex flex-col gap-2">
               <p className="text-sm font-medium">{t("common.spec", "规格")}</p>
-              <div className="flex flex-wrap gap-2">
-                {skus.map((s, i) => (
-                  <SkuRow key={s.id} sku={s} active={i === skuIdx} onSelect={() => { setSkuIdx(i); setQty(1); }} />
-                ))}
-              </div>
+              {picker ? (
+                // 抓取批次带规格轴：一根轴一行，选完组合自动定位到那条 SKU（颜色/容量分开挑，不铺全排列）
+                <div className="flex flex-col gap-2">
+                  {axes.map((a) => (
+                    <div key={a.name} className="flex flex-wrap items-start gap-x-2 gap-y-1.5">
+                      <span className="min-w-14 shrink-0 pt-1.5 text-sm text-muted-foreground">{a.name}</span>
+                      <div className="flex flex-wrap gap-2">
+                        {a.values.map((v) => {
+                          const sellable = canPick(a.name, v);
+                          return (
+                            <button
+                              key={v}
+                              type="button"
+                              onClick={() => { const idx = pickIdxFor(a.name, v); if (idx >= 0) { setSkuIdx(idx); setQty(1); setGalleryIdx(0); } }}
+                              disabled={!sellable}
+                              aria-pressed={curAttrs[a.name] === v}
+                              className={
+                                "rounded-xl border px-3 py-1.5 text-sm transition " +
+                                (curAttrs[a.name] === v ? "border-primary bg-accent font-medium shadow-sm" : "bg-card hover:border-primary/60") +
+                                (!sellable ? " cursor-not-allowed opacity-40 line-through" : "")
+                              }
+                            >
+                              {v}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ))}
+                  {axes.some((a) => a.values.some((v) => canPick(a.name, v) && skuIdxFor(a.name, v) < 0)) && (
+                    <p className="text-xs text-muted-foreground">{t("product.spec_auto_hint", "选中后另一项会自动换成有售的搭配")}</p>
+                  )}
+                  {axes.some((a) => a.values.some((v) => !canPick(a.name, v))) && (
+                    <p className="text-xs text-muted-foreground">{t("product.spec_greyed_hint", "置灰/划线的选项暂不可选（不售卖或无库存）")}</p>
+                  )}
+                </div>
+              ) : (
+                <div className="flex flex-wrap gap-2">
+                  {skus.map((s, i) => (
+                    <SkuRow key={s.id} sku={s} active={i === skuIdx} onSelect={() => { setSkuIdx(i); setQty(1); setGalleryIdx(0); }} />
+                  ))}
+                </div>
+              )}
             </div>
           )}
 
-          <div className="flex items-center gap-3 text-sm">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-2 text-sm">
             <span className="font-medium">{t("common.quantity", "数量")}</span>
             <div className="flex items-center rounded-md border">
               <button type="button" className="px-3 py-1 disabled:opacity-40" onClick={() => setQty((q) => Math.max(1, q - 1))} disabled={qty <= 1}>−</button>
               <span className="w-10 text-center">{qty}</span>
               <button type="button" className="px-3 py-1 disabled:opacity-40" onClick={() => setQty((q) => Math.min(999, q + 1))} disabled={!sku || qty >= sku.available_stock}>＋</button>
             </div>
-            <span className="font-bold">{t("product.total", "合计")} {sku ? formatBase(sku.price_base * qty) : "—"}</span>
+            <span className="font-bold">{t("product.total", "合计")} {sku ? formatDisplay(sku.price_base * qty) : "—"}</span>
           </div>
 
           <div className="flex flex-col gap-2">
             <div className="flex items-center justify-between">
-              <button
-                type="button"
-                disabled={favBusy}
-                onClick={() => void toggleFav()}
-                className={
-                  "flex items-center gap-1.5 rounded-xl border px-4 py-2 text-sm font-medium transition disabled:opacity-60 " +
-                  (favorited ? "border-primary bg-primary/10 text-primary" : "bg-card text-muted-foreground hover:border-primary/60 hover:text-primary")
-                }
-              >
-                <svg viewBox="0 0 24 24" className="size-4" fill={favorited ? "currentColor" : "none"} stroke="currentColor" strokeWidth="1.8" aria-hidden>
-                  <path d="M12 20s-7-4.35-9.5-8.5C1 8.5 2.5 5 6 5c2 0 3.2 1.2 4 2.3C10.8 6.2 12 5 14 5c3.5 0 5 3.5 3.5 6.5C19 15.65 12 20 12 20Z" strokeLinejoin="round" />
-                </svg>
-                {favBusy ? t("common.processing", "处理中…") : favorited ? t("product.faved", "已收藏") : t("product.fav", "收藏")}
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={favBusy}
+                  onClick={() => void toggleFav()}
+                  className={
+                    "flex items-center gap-1.5 rounded-xl border px-4 py-2 text-sm font-medium transition disabled:opacity-60 " +
+                    (favorited ? "border-primary bg-primary/10 text-primary" : "bg-card text-muted-foreground hover:border-primary/60 hover:text-primary")
+                  }
+                >
+                  <svg viewBox="0 0 24 24" className="size-4" fill={favorited ? "currentColor" : "none"} stroke="currentColor" strokeWidth="1.8" aria-hidden>
+                    <path d="M12 20s-7-4.35-9.5-8.5C1 8.5 2.5 5 6 5c2 0 3.2 1.2 4 2.3C10.8 6.2 12 5 14 5c3.5 0 5 3.5 3.5 6.5C19 15.65 12 20 12 20Z" strokeLinejoin="round" />
+                  </svg>
+                  {favBusy ? t("common.processing", "处理中…") : favorited ? t("product.faved", "已收藏") : t("product.fav", "收藏")}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShareOpen(true)}
+                  className="flex items-center gap-1.5 rounded-xl border bg-card px-4 py-2 text-sm font-medium text-muted-foreground transition hover:border-primary/60 hover:text-primary"
+                >
+                  <svg viewBox="0 0 24 24" className="size-4" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden>
+                    <circle cx="18" cy="5" r="2.4" />
+                    <circle cx="6" cy="12" r="2.4" />
+                    <circle cx="18" cy="19" r="2.4" />
+                    <path d="M8.1 10.9 15.9 6.2M8.1 13.1l7.8 4.7" strokeLinecap="round" />
+                  </svg>
+                  {t("product.share", "分享")}
+                </button>
+              </div>
               {user ? (
                 <button type="button" onClick={() => navigate("/me/wishlist")} className="text-xs text-primary underline">{t("product.my_fav", "我的收藏")}</button>
               ) : (
@@ -312,16 +460,32 @@ export function ProductPage() {
       )}
 
       <ReviewSection productId={product.id} />
+
+      {shareOpen && (
+        <ShareSheet
+          title={title}
+          text={shareText}
+          url={shareUrl}
+          imageKey={images[gi] ?? null}
+          onClose={() => setShareOpen(false)}
+        />
+      )}
+
+      {viewerOpen && (
+        <ImageViewer
+          keys={images}
+          index={galleryIdx}
+          alt={title}
+          onIndex={setGalleryIdx}
+          onClose={() => setViewerOpen(false)}
+        />
+      )}
     </div>
   );
 }
 
-function ProductImage({ imageKey, alt }: { imageKey: string | null; alt: string }) {
-  return <ProductCover imageKey={imageKey} alt={alt} className="size-full object-contain" />;
-}
-
-function Thumb({ imageKey, active, onPick }: { imageKey: string | null; active: boolean; onPick: () => void }) {
-  const { t } = useSite();
+function Thumb({ index, imageKey, active, onPick }: { index: number; imageKey: string | null; active: boolean; onPick: () => void }) {
+  const { tf } = useSite();
   const [url, setUrl] = useState<string | null>(null);
   const [broken, setBroken] = useState(false);
   useEffect(() => {
@@ -336,7 +500,7 @@ function Thumb({ imageKey, active, onPick }: { imageKey: string | null; active: 
       type="button"
       onClick={onPick}
       className={"size-16 shrink-0 overflow-hidden rounded-xl border bg-muted p-0.5 transition " + (active ? "border-primary shadow-sm" : "hover:border-primary/60")}
-      aria-label={t("product.view_large", "查看大图")}
+      aria-label={tf("product.thumb_n", { n: index + 1 }, "第 {n} 张图")}
     >
       {url && !broken
         ? <img src={url} alt="" className="size-full rounded-lg object-cover" onError={() => setBroken(true)} />

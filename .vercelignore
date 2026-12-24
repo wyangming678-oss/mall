@@ -1,0 +1,28 @@
+# Vercel 上传忽略表（vercel CLI 依据此文件决定打包哪些文件）。
+# 目的：本地搬迁/审计工具与快照绝不进部署产物——_scratch/ 里有管理员令牌
+# (.newadmin.token) 和现网配置/数据快照，一旦上传会被打进 deployment 归档。
+#
+# 注意：这里只排除「运行时不需要」的文件。前端构建输入（src/ public/ index.html
+# vite.config.ts tsconfig.json postcss.config.mjs scripts/ lib/ vendor/ components/）
+# 与后端运行时依赖（api/ functions/ deploy/vercel-env.mjs）必须保留，不要加进来。
+
+# 本地脚本 + 令牌 + 现网快照（38MB，敏感）
+_scratch/
+
+# 嵌套的历史空 git 壳目录
+mall/
+
+# 环境变量：运行时用的是 Vercel 项目里配置的 env，不随源码上传
+.env
+.env.*
+!.env.example
+
+# Qoder 站点描述符（本机绑定，无迁移/运行意义）
+*.qoder.site
+
+# 类型/构建缓存
+*.tsbuildinfo
+
+# 上次构建产物：Vercel 会自己重建；上传后 Tailwind 会把它扫进 content，
+# 从 tailwind-merge 的类名字典里多生成 70+ 个无用工具类（线上 CSS 变胖且与本地不一致）
+dist/

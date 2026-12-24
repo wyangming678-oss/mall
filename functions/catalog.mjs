@@ -72,10 +72,16 @@ export async function categoriesList(supabase) {
 async function skuStats(supabase, productIds) {
   const stats = new Map();
   if (!productIds.length) return stats;
-  const { data: skus } = await supabase.from("product_skus")
-    .select("product_id,price_base,available_stock,frozen_stock,sold_count,status")
-    .in("product_id", productIds).eq("status", "on").is("deleted_at", null);
-  for (const s of skus ?? []) {
+  // 价格/销量排序要一次算整段候选，.in() 超过百来个 uuid 会顶到网关 URL 上限 ⇒ 分片读
+  const CHUNK = 100;
+  const rows = [];
+  for (let i = 0; i < productIds.length; i += CHUNK) {
+    const { data } = await supabase.from("product_skus")
+      .select("product_id,price_base,available_stock,frozen_stock,sold_count,status")
+      .in("product_id", productIds.slice(i, i + CHUNK)).eq("status", "on").is("deleted_at", null);
+    rows.push(...(data ?? []));
+  }
+  for (const s of rows) {
     const cur = stats.get(s.product_id) ?? { min_price: null, total_stock: 0, frozen_stock: 0, total_sold: 0 };
     const p = Number(s.price_base);
     cur.min_price = cur.min_price === null ? p : Math.min(cur.min_price, p);
@@ -105,6 +111,8 @@ async function decorateProducts(supabase, items) {
     const inst = parseInstallmentConfig(p.extra);
     return {
       ...p,
+      // 投放位（首页/促销专区置顶）：jsonb 里的 pages 白名单后下发，前端楼层据此排序
+      pages: normalizePages(p.extra?.pages),
       category_name: names.get(p.category_id)?.name ?? null,
       category_name_i18n: names.get(p.category_id)?.name_i18n ?? null,
       min_price: stats.get(p.id)?.min_price ?? null,
@@ -118,31 +126,144 @@ async function decorateProducts(supabase, items) {
   });
 }
 
+// 排序白名单：price_asc/price_desc 需先算每件最低价，sales 需 ΣSKU 销量，installment 需 jsonb 判定，
+// 平台层都做不到 ⇒ 一律走「扫全量 → 函数层排」；mix 是首页 100 件的品类轮转。
+const SORTS = ["default", "price_asc", "price_desc", "sales", "installment", "mix"];
+const SCAN_LIMIT = 1000;
+// mix 每个大类最多扫多少条（首页只要 offset+limit，封顶后不会为了第 101 件把整表读穿）
+const MIX_PER_ROOT = 200;
+
+function priceOf(p) {
+  return p.min_price === null || p.min_price === undefined ? null : Number(p.min_price);
+}
+
+function mixByCategory(items) {
+  const groups = new Map();
+  for (const p of items) {
+    const key = p.category_id ?? "_";
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(p);
+  }
+  const keys = [...groups.keys()];
+  const out = [];
+  for (let i = 0; out.length < items.length; i += 1) {
+    let hit = false;
+    for (const key of keys) {
+      const row = groups.get(key)[i];
+      if (row) { out.push(row); hit = true; }
+    }
+    if (!hit) break;
+  }
+  return out;
+}
+
+// mix 的大类扫描：整表按 sort_order/created_at 取前 1000 条会被最近导入的单一类目吃干
+// （2026-11 化妆品导入后 1000 条全是美妆）⇒ 改为先取顶级分类，逐类各扫一页再轮转。
+// 每个大类只取 offset+limit 条（封顶 MIX_PER_ROOT），够拼出请求的那一页即可。
+async function mixPages(supabase, query, budget) {
+  const { data: cats, error } = await supabase.from("categories")
+    .select("id,parent_id").is("deleted_at", null).order("sort_order", { ascending: true });
+  if (error) throw new AppError(500, "internal_error");
+  const roots = (cats ?? []).filter((c) => !c.parent_id).map((c) => c.id);
+  if (!roots.length) return null;
+  const idsByRoot = new Map(roots.map((id) => [id, [id]]));
+  for (const c of cats ?? []) {
+    if (c.parent_id && idsByRoot.has(c.parent_id)) idsByRoot.get(c.parent_id).push(c.id);
+  }
+  return Promise.all(roots.map(async (rootId) => {
+    let sq = supabase.from("products").select(PRODUCTS_COLS).eq("status", "on").is("deleted_at", null)
+      .in("category_id", idsByRoot.get(rootId));
+    if (query.brand) sq = sq.eq("brand", vStr(query.brand, "brand", { min: 1, max: 40 }));
+    sq = keywordFilter(query, sq);
+    const { data, error: e } = await sq.order("sort_order", { ascending: true })
+      .order("created_at", { ascending: false }).limit(budget);
+    if (e) throw new AppError(500, "internal_error");
+    return data ?? [];
+  }));
+}
+
+function sortProducts(items, sort) {
+  const list = items.slice();
+  if (sort === "price_asc") {
+    list.sort((a, b) => (priceOf(a) ?? Infinity) - (priceOf(b) ?? Infinity));
+  } else if (sort === "price_desc") {
+    list.sort((a, b) => (priceOf(b) ?? -Infinity) - (priceOf(a) ?? -Infinity));
+  } else if (sort === "sales") {
+    list.sort((a, b) => Number(b.sold_total ?? 0) - Number(a.sold_total ?? 0) || (priceOf(a) ?? Infinity) - (priceOf(b) ?? Infinity));
+  } else if (sort === "installment") {
+    list.sort((a, b) => Number(Boolean(b.installment?.enabled)) - Number(Boolean(a.installment?.enabled)));
+  } else if (sort === "mix") {
+    return mixByCategory(list);
+  }
+  return list;
+}
+
+// 根分类筛选需级联子分类：分类页与 banner 链接传的是根 id，而商品都挂在二级叶子上
+async function categoryScope(supabase, categoryId) {
+  const { data, error } = await supabase.from("categories")
+    .select("id").eq("parent_id", categoryId).is("deleted_at", null);
+  if (error) throw new AppError(500, "internal_error");
+  return [categoryId, ...(data ?? []).map((c) => c.id)];
+}
+
 export async function productsList(supabase, query) {
   const offset = vInt(query.offset ?? 0, "offset", { min: 0, max: 100000 });
-  const limit = 20;
+  const limit = vInt(query.limit ?? 20, "limit", { min: 1, max: 100 });
+  const sort = vEnum(query.sort ?? "default", "sort", SORTS);
+  const priceMin = vInt(query.min_price, "min_price", { min: 0, max: 1e12, optional: true });
+  const priceMax = vInt(query.max_price, "max_price", { min: 0, max: 1e12, optional: true });
   const installmentOnly = query.installment === "true" || query.installment === "1";
+  const needsScan = installmentOnly || sort !== "default" || priceMin !== null || priceMax !== null;
 
-  if (installmentOnly) {
-    const SCAN_LIMIT = 1000;
+  // mix 且未按分类/brand 收窄时走大类扫描；价格与分期筛选要装饰后才能判，仍走下面的一般扫描路径。
+  if (sort === "mix" && !query.category_id && !installmentOnly && priceMin === null && priceMax === null) {
+    const budget = Math.min(offset + limit, MIX_PER_ROOT);
+    const pages = await mixPages(supabase, query, budget);
+    if (pages) {
+      const seen = new Set();
+      const rows = [];
+      for (const pageRows of pages) {
+        for (const r of pageRows) {
+          if (seen.has(r.id)) continue;
+          seen.add(r.id);
+          rows.push(r);
+        }
+      }
+      // 先轮转再取窗，只为这一页的 100 件算价/库存，不必装饰整段候选
+      const window = mixByCategory(rows).slice(offset, offset + limit);
+      const hasMore = rows.length > offset + limit || pages.some((p) => p.length >= budget);
+      return ok({
+        offset, limit, has_more: hasMore,
+        next_offset: hasMore ? offset + limit : null,
+        items: await decorateProducts(supabase, window),
+      });
+    }
+  }
+
+  if (needsScan) {
     let sq = supabase.from("products").select(PRODUCTS_COLS).eq("status", "on").is("deleted_at", null);
-    if (query.category_id) sq = sq.eq("category_id", vUuid(query.category_id, "category_id"));
+    if (query.category_id) sq = sq.in("category_id", await categoryScope(supabase, vUuid(query.category_id, "category_id")));
     if (query.brand) sq = sq.eq("brand", vStr(query.brand, "brand", { min: 1, max: 40 }));
     sq = keywordFilter(query, sq);
     const { data, error } = await sq.order("sort_order", { ascending: true }).order("created_at", { ascending: false }).limit(SCAN_LIMIT + 1);
     if (error) throw new AppError(500, "internal_error");
-    const enabled = (data ?? []).filter((p) => parseInstallmentConfig(p.extra).enabled);
-    const page = enabled.slice(offset, offset + limit);
-    const hasMore = enabled.length > offset + limit || (data ?? []).length > SCAN_LIMIT;
+    const scanned = data ?? [];
+    let list = await decorateProducts(supabase, scanned.slice(0, SCAN_LIMIT));
+    if (installmentOnly) list = list.filter((p) => p.installment.enabled);
+    if (priceMin !== null) list = list.filter((p) => priceOf(p) !== null && priceOf(p) >= priceMin);
+    if (priceMax !== null) list = list.filter((p) => priceOf(p) !== null && priceOf(p) <= priceMax);
+    list = sortProducts(list, sort);
+    const page = list.slice(offset, offset + limit);
+    const hasMore = list.length > offset + limit || scanned.length > SCAN_LIMIT;
     return ok({
       offset, limit, has_more: hasMore,
       next_offset: hasMore ? offset + limit : null,
-      items: await decorateProducts(supabase, page),
+      items: page,
     });
   }
 
   let q = supabase.from("products").select(PRODUCTS_COLS).eq("status", "on").is("deleted_at", null);
-  if (query.category_id) q = q.eq("category_id", vUuid(query.category_id, "category_id"));
+  if (query.category_id) q = q.in("category_id", await categoryScope(supabase, vUuid(query.category_id, "category_id")));
   if (query.brand) q = q.eq("brand", vStr(query.brand, "brand", { min: 1, max: 40 }));
   q = keywordFilter(query, q);
   const { data, error } = await q.order("sort_order", { ascending: true }).order("created_at", { ascending: false }).range(offset, offset + limit);
@@ -158,12 +279,27 @@ export async function productsList(supabase, query) {
   });
 }
 
+// —— 投放位置顶列表（首页 / 促销专区）——
+// 首页楼层只拉目录前 20 条，商品排到第 21 位后即便勾了投放位也会掉出楼层；
+// 故单独按 extra.pages 扫描一次（与分期专区同一套函数层筛选口径），前端把结果插到楼层最前。
+export async function catalogPinned(supabase, query) {
+  const page = vEnum(query.page, "page", PLACEMENT_PAGES);
+  const SCAN_LIMIT = 1000;
+  const { data, error } = await supabase.from("products").select(PRODUCTS_COLS)
+    .eq("status", "on").is("deleted_at", null)
+    .order("sort_order", { ascending: true }).order("created_at", { ascending: false })
+    .limit(SCAN_LIMIT);
+  if (error) throw new AppError(500, "internal_error");
+  const rows = (data ?? []).filter((p) => normalizePages(p.extra?.pages).includes(page)).slice(0, 12);
+  return ok({ page, items: await decorateProducts(supabase, rows) });
+}
+
 // —— P4 品牌聚合（在售未删商品的非空品牌去重 + 计数；可按分类收窄，供前台品牌筛选条）——
 // 平台无 group by 能力，故限量拉取 brand 列后在函数层聚合；超出 SCAN_LIMIT 时 has_more=true。
 export async function catalogBrands(supabase, query) {
   const SCAN_LIMIT = 1000;
   let q = supabase.from("products").select("brand").eq("status", "on").is("deleted_at", null).not("brand", "is", null);
-  if (query.category_id) q = q.eq("category_id", vUuid(query.category_id, "category_id"));
+  if (query.category_id) q = q.in("category_id", await categoryScope(supabase, vUuid(query.category_id, "category_id")));
   const { data, error } = await q.limit(SCAN_LIMIT + 1);
   if (error) throw new AppError(500, "internal_error");
   const rows = data ?? [];
@@ -301,10 +437,24 @@ export async function adminProducts(supabase, request, query) {
   });
 }
 
+// 投放位：首页与促销专区（楼层仍按目录顺序取货，勾选的商品由前端提到这两处最前）
+const PLACEMENT_PAGES = ["home", "activity"];
+
+function normalizePages(raw) {
+  if (!Array.isArray(raw)) return [];
+  return [...new Set(raw.filter((p) => PLACEMENT_PAGES.includes(p)))];
+}
+
 // 规范化 products.extra.installment（后台录入落库前清洗）：只保留合法期数、enabled 与 periods 一致。
 // 保留 extra 其他键不动（extra 是通用 jsonb，可能有别的功能在用）。
+// 同理清洗 extra.pages 投放位：只留白名单页面，空数组即删除该键。
 function normalizeInstallmentExtra(rawExtra) {
   const extra = { ...(rawExtra && typeof rawExtra === "object" && !Array.isArray(rawExtra) ? rawExtra : {}) };
+  if ("pages" in extra) {
+    const pages = normalizePages(extra.pages);
+    if (pages.length) extra.pages = pages;
+    else delete extra.pages;
+  }
   const input = extra.installment;
   if (!input || typeof input !== "object" || Array.isArray(input)) {
     delete extra.installment;

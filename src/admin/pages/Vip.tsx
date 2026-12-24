@@ -10,9 +10,10 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
+import { Switch } from "@/components/ui/switch";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import {
-  VIP_PLAN_STATUS_TEXT, VIP_STATUS_TEXT, rateText, vipDaysLeft, yuanToCents,
+  COUPON_TYPE_TEXT, VIP_PLAN_STATUS_TEXT, VIP_STATUS_TEXT, rateText, vipDaysLeft, yuanToCents,
   type VipPlan, type VipView,
 } from "../../trade";
 
@@ -385,9 +386,153 @@ function RecordsPanel() {
   );
 }
 
+interface WeeklyTemplate {
+  id: string; name: string; coupon_type: string;
+  threshold_amount_base: number | null; discount_amount_base: number | null; valid_until: string | null;
+}
+interface WeeklyResp {
+  config: { enabled: boolean; coupon_template_ids: string[] } | null;
+  templates: WeeklyTemplate[];
+  templates_error?: boolean;
+}
+
+// 每周券包（文档P 会员权益）：只配「开不开 + 用哪几张券」，发券由 T10 每周一跑
+function WeeklyPanel() {
+  const [data, setData] = useState<WeeklyResp | null>(null);
+  const [enabled, setEnabled] = useState(false);
+  const [ids, setIds] = useState<string[]>([]);
+  const [error, setError] = useState("");
+  const [msg, setMsg] = useState("");
+  const [tick, setTick] = useState(0);
+  const [busy, run] = useBusy();
+
+  useEffect(() => {
+    let alive = true;
+    setError("");
+    call<WeeklyResp>("admin/vip-weekly", { token: "admin" })
+      .then((r) => {
+        if (!alive) return;
+        setData(r);
+        setEnabled(r.config?.enabled === true);
+        setIds(r.config?.coupon_template_ids ?? []);
+      })
+      .catch((e: unknown) => { if (alive) setError(errText(e)); });
+    return () => { alive = false; };
+  }, [tick]);
+
+  async function save(e: FormEvent) {
+    e.preventDefault();
+    setError(""); setMsg("");
+    if (enabled && !ids.length) { setError("开启每周券包至少要选一张券"); return; }
+    await run(async () => {
+      try {
+        const r = await call<WeeklyResp["config"]>("admin/vip-weekly/save", {
+          method: "POST", token: "admin", idem: newIdem(), body: { enabled, coupon_template_ids: ids },
+        });
+        setMsg(`已保存：${r?.enabled ? "开启" : "关闭"}，${r?.coupon_template_ids.length ?? 0} 张券`);
+      } catch (err) {
+        setError(errText(err));
+      }
+    });
+  }
+
+  if (!data) return <p className="py-6 text-sm text-muted-foreground">{error || "加载每周券包…"}</p>;
+
+  const chosen = data.templates.filter((t) => ids.includes(t.id));
+  const missing = ids.filter((id) => !data.templates.some((t) => t.id === id));
+  const toggle = (id: string) => {
+    setMsg("");
+    setIds((cur) => {
+      if (cur.includes(id)) return cur.filter((x) => x !== id);
+      if (cur.length >= 10) { setError("每周券包最多 10 张"); return cur; }
+      setError("");
+      return [...cur, id];
+    });
+  };
+
+  return (
+    <form className="flex flex-col gap-4" onSubmit={save}>
+      <p className="text-sm">
+        每周一（UTC）自动给<b>当前有效</b>的会员账户各发一组下面的满减券；同一周重跑不会重发。
+        非会员不发，错过周一的那天由下一次定时任务补当周，不补历史周。
+      </p>
+      <label className="flex items-center gap-3 text-sm">
+        <Switch checked={enabled} onCheckedChange={(v) => { setMsg(""); setEnabled(v); }} />
+        开启会员每周券包
+      </label>
+      {enabled && (
+        <p className="text-sm">
+          已选 {ids.length} 张。券模板的「每人限领」和有效期窗口会拦住发放，长期每周用的券请把限领额度配够。
+        </p>
+      )}
+
+      <div className="flex flex-col gap-2">
+        <p className="text-sm font-medium">已选入券包</p>
+        {!chosen.length && !missing.length && <p className="text-xs text-muted-foreground">还没选券。</p>}
+        {missing.length > 0 && (
+          <p className="text-xs text-destructive">
+            有 {missing.length} 张已选的券不在上面的券库里（已下架或已删除），发券时会被跳过，请移出或回「优惠券」页把它改回上架。
+          </p>
+        )}
+        {chosen.map((t) => (
+          <div key={t.id} className="flex items-center gap-2 text-sm">
+            <span className="truncate">{t.name}</span>
+            <span className="text-xs text-muted-foreground">
+              满 {formatBase(Number(t.threshold_amount_base ?? 0))} 减 {formatBase(Number(t.discount_amount_base ?? 0))}
+            </span>
+            <Button type="button" size="sm" variant="ghost" className="ml-auto text-destructive" onClick={() => toggle(t.id)}>移出</Button>
+          </div>
+        ))}
+        {missing.map((id) => (
+          <div key={id} className="flex items-center gap-2 text-sm">
+            <span className="font-mono text-xs text-muted-foreground">{id}</span>
+            <span className="text-xs text-muted-foreground">不在券库</span>
+            <Button type="button" size="sm" variant="ghost" className="ml-auto text-destructive" onClick={() => toggle(id)}>移出</Button>
+          </div>
+        ))}
+      </div>
+
+      <div className="flex flex-col gap-2">
+        <div className="flex items-center justify-between">
+          <p className="text-sm font-medium">券库（只列上架且未删除的券模板）</p>
+          <Button type="button" size="sm" variant="outline" onClick={() => setTick((k) => k + 1)}>刷新券库</Button>
+        </div>
+        {data.templates_error && <p className="text-xs text-destructive">券库读取失败，保存仍可提交，但请先确认券是否还在。</p>}
+        {!data.templates.length && !data.templates_error && <p className="text-xs text-muted-foreground">券库为空：先到「优惠券」页建满减券。</p>}
+        <div className="max-h-80 overflow-y-auto border">
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead className="w-12">选</TableHead><TableHead>券名</TableHead><TableHead>类型</TableHead>
+                <TableHead>门槛</TableHead><TableHead>抵扣</TableHead><TableHead>截止</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {data.templates.map((t) => (
+                <TableRow key={t.id}>
+                  <TableCell><input type="checkbox" className="size-4 accent-[var(--primary)]" aria-label={`选入 ${t.name}`} checked={ids.includes(t.id)} onChange={() => toggle(t.id)} /></TableCell>
+                  <TableCell className="max-w-52 truncate text-sm">{t.name}</TableCell>
+                  <TableCell className="text-xs">{COUPON_TYPE_TEXT[t.coupon_type] ?? t.coupon_type}</TableCell>
+                  <TableCell className="text-xs tabular-nums">{formatBase(Number(t.threshold_amount_base ?? 0))}</TableCell>
+                  <TableCell className="text-xs tabular-nums">{formatBase(Number(t.discount_amount_base ?? 0))}</TableCell>
+                  <TableCell className="text-xs text-muted-foreground">{t.valid_until ? t.valid_until.slice(0, 10) : "不限"}</TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </div>
+      </div>
+
+      {error && <p className="text-sm text-destructive">{error}</p>}
+      {msg && <p className="text-sm text-primary">{msg}</p>}
+      <div><Button type="submit" disabled={busy}>{busy ? "保存中…" : "保存每周券包"}</Button></div>
+    </form>
+  );
+}
+
 export default function VipAdminPage() {
   const { has } = useAdmin();
-  const [tab, setTab] = useState<"plans" | "grant" | "records">("plans");
+  const [tab, setTab] = useState<"plans" | "grant" | "records" | "weekly">("plans");
   const [plans, setPlans] = useState<VipPlan[]>([]);
   const [editing, setEditing] = useState<"new" | VipPlan | null>(null);
   const [listError, setListError] = useState("");
@@ -464,7 +609,7 @@ export default function VipAdminPage() {
     <div className="flex flex-col gap-4">
       <PageTitle title="VIP 会员" desc="套餐维护 VP1、代开赠送 VP2 与会员/到期名单（文档B §8：权益整体快照，不回溯改价）" />
       <div className="flex gap-2 text-sm">
-        {([["plans", "套餐"], ["grant", "代开赠送"], ["records", "会员名单"]] as const).map(([k, label]) => (
+        {([["plans", "套餐"], ["grant", "代开赠送"], ["records", "会员名单"], ["weekly", "每周券包"]] as const).map(([k, label]) => (
           <button key={k} type="button" onClick={() => setTab(k)}
             className={"border px-4 py-1 transition " + (tab === k ? "border-primary bg-primary text-primary-foreground" : "hover:border-primary")}>
             {label}
@@ -530,6 +675,7 @@ export default function VipAdminPage() {
 
       {tab === "grant" && <GrantCard plans={plans} />}
       {tab === "records" && <RecordsPanel />}
+      {tab === "weekly" && <WeeklyPanel />}
     </div>
   );
 }

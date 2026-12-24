@@ -8,7 +8,7 @@ import { buildE164, prettyE164, splitE164 } from "../../phone";
 import { DialPhoneInput } from "../../components/DialPhoneInput";
 import { useAdmin } from "../AdminAuth";
 import { useSite } from "../../site";
-import { errText, isConfirmCancel, riskyPost, useBusy } from "../ui";
+import { errText, isConfirmCancel, riskyPost, useBusy, VipTag } from "../ui";
 import type { CouponTemplateRow, Paged, UserRow } from "../types";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -230,6 +230,7 @@ export default function UserDrawer({ user, onClose, onChanged }: {
         <header className="flex items-center justify-between gap-2 border-b p-4">
           <div className="min-w-0">
             <p className="truncate text-base font-semibold">{user.username}</p>
+            <p className="mt-1"><VipTag expireAt={user.vip_expire_at} showDate /></p>
             <p className="truncate text-xs text-muted-foreground">{user.nickname || "—"}</p>
           </div>
           <Button size="sm" variant="ghost" onClick={onClose} aria-label="关闭">关闭</Button>

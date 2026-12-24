@@ -31,6 +31,10 @@ const TITLE: Record<string, string> = { /* i18n-fallback */
   "提现已到账": "nt.withdraw_done.title",
   "提现已撤销": "nt.withdraw_cancel.title",
   "提现被驳回": "nt.withdraw_rejected.title",
+  "实名认证已通过": "nt.kyc_approved.title",
+  "实名认证未通过": "nt.kyc_rejected.title",
+  "分销返佣已到账": "nt.distribution_paid.title",
+  "分销返佣已扣回": "nt.distribution_clawback.title",
 };
 
 // 正文：逐条对上函数侧模板，捕获组填进 {no}/{carrier}/{tracking}/{note}/{reason}/… 未命中原样返回
@@ -48,6 +52,7 @@ const BODY: { re: RegExp; key: string; bind: (m: RegExpMatchArray) => Record<str
   { re: /^订单 (\S+) 的退款申请被驳回：(.+)。订单与余额均未变动$/, key: "nt.refund_rejected.body", bind: (m) => ({ no: m[1], reason: m[2] }) },
   { re: /^一张邀请优惠券已放入你的券包，下单时可选用$/, key: "nt.invite_reward.coupon", bind: () => ({}) },
   { re: /^邀请奖励金币已到账，可在金币中心查看与兑换$/, key: "nt.invite_reward.coin", bind: () => ({}) },
+  { re: /^下级订单完成，获得 (\S+) 金币，可在金币中心查看$/, key: "nt.invite_reward.order_coin", bind: (m) => ({ reward: m[1] }) },
   { re: /^邀请奖励已入账到你的余额，可在钱包查看流水$/, key: "nt.invite_reward.balance", bind: () => ({}) },
   { re: /^你的扫码充值已由客服确认入账，可在钱包查看余额与流水$/, key: "nt.recharge_credited.body", bind: () => ({}) },
   { re: /^你的 (\S+) 会员权益已于 (\S+) 到期，此后下单不再享受会员折扣$/, key: "nt.vip_expired.body", bind: (m) => ({ tier: m[1], date: m[2] }) },
@@ -64,6 +69,11 @@ const BODY: { re: RegExp; key: string; bind: (m: RegExpMatchArray) => Record<str
   { re: /^提现 (\S+) (\S+) 已线下打款完成$/, key: "nt.withdraw_done.body", bind: (m) => ({ amount: m[1], code: m[2] }) },
   { re: /^提现 (\S+) (\S+) 已撤销，金额已退回余额$/, key: "nt.withdraw_cancel.body", bind: (m) => ({ amount: m[1], code: m[2] }) },
   { re: /^提现 (\S+) (\S+) 未通过审核：(.+)，金额已退回余额$/, key: "nt.withdraw_rejected.body", bind: (m) => ({ amount: m[1], code: m[2], reason: m[3] }) },
+  { re: /^实名认证已通过，证件照片已按承诺删除。如需查看状态请到「我的 → 实名认证」。$/, key: "nt.kyc_approved.body", bind: () => ({}) },
+  { re: /^实名认证未通过：(.*)。可重新提交（在「我的 → 实名认证」里查看）。$/, key: "nt.kyc_rejected.body", bind: (m) => ({ reason: m[1] }) },
+  { re: /^订单 (\S+) 已完成，返佣 (\d+\.\d{2}) (\S+) 已进余额，可在钱包查看并申请提现$/, key: "nt.distribution_paid.body", bind: (m) => ({ no: m[1], amount: m[2], cur: m[3] }) },
+  { re: /^订单 (\S+) 发生退款，按比例扣回 (\d+\.\d{2}) (\S+?)（余额不足，少收 (\d+\.\d{2})）$/, key: "nt.distribution_clawback.body_short", bind: (m) => ({ no: m[1], amount: m[2], cur: m[3], short: m[4] }) },
+  { re: /^订单 (\S+) 发生退款，按比例扣回 (\d+\.\d{2}) (\S+)$/, key: "nt.distribution_clawback.body", bind: (m) => ({ no: m[1], amount: m[2], cur: m[3] }) },
 ];
 
 export function notifyTitle(raw: string | null | undefined, text: TextFn): string {

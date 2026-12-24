@@ -3,7 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 import { call, newIdem } from "../api";
 import { Link, navigate, RedirectTo, useQuery } from "../router";
 import { useSite } from "../site";
-import { baseUnit, formatBase, getBaseSymbol, pickLocalized } from "../const";
+import { formatBase, formatDisplay, getDisplaySymbol, pickLocalized, toBaseCents } from "../const";
 import { CartLoading } from "../components/CartLoading";
 import { SubHeader } from "../components/SubHeader";
 import { ProductCover } from "../components/ProductCard";
@@ -180,6 +180,8 @@ export function OrderDetailPage() {
 
   const { items, payments, allowed_actions: acts } = detail;
   const symbol = symbolOf(currencies, order.currency_code);
+  // 订单内金额统一按「下单时的币种 + 汇率快照」换算，历史单不随站点展示币种变化
+  const orderMoney = (base: number) => money(Math.round((base * Number(order.currency_rate_scaled)) / 1e6), symbol);
   const isInstallment = Number(order.installment_count ?? 0) >= 2;
   const remaining = Number(order.actual_paid_amount_base) - assignedBase(payments);
   const channels = manualChannels(config?.pay_channels);
@@ -308,19 +310,19 @@ export function OrderDetailPage() {
               </span>
               <span className="flex min-w-0 flex-1 flex-col">
                 <Link to={`/product?id=${line.product_id}`} className="truncate hover:text-primary">{line.title_snapshot}</Link>
-                <span className="text-xs text-muted-foreground">{line.spec_snapshot} · {formatBase(line.price_base_snapshot)} × {line.quantity}</span>
+                <span className="text-xs text-muted-foreground">{line.spec_snapshot} · {orderMoney(line.price_base_snapshot)} × {line.quantity}</span>
               </span>
               <span className="font-medium">{money(line.currency_price_snapshot, symbol)}</span>
             </li>
           ))}
         </ul>
         <div className="flex flex-col gap-1 border-t pt-3 text-sm">
-          <div className="flex justify-between"><span className="text-muted-foreground">{t("order.goods_amount", "商品金额")}</span><span>{money(order.goods_amount_base, symbol)}</span></div>
-          <div className="flex justify-between"><span className="text-muted-foreground">{t("order.discount_freight", "优惠 / 运费")}</span><span>{money(order.discount_amount_base, symbol)} / {money(order.freight_amount_base, symbol)}</span></div>
+          <div className="flex justify-between"><span className="text-muted-foreground">{t("order.goods_amount", "商品金额")}</span><span>{orderMoney(order.goods_amount_base)}</span></div>
+          <div className="flex justify-between"><span className="text-muted-foreground">{t("order.discount_freight", "优惠 / 运费")}</span><span>{orderMoney(order.discount_amount_base)} / {orderMoney(order.freight_amount_base)}</span></div>
           {!!order.pricing_snapshot?.vip && (
             <div className="flex justify-between text-xs text-primary">
               <span>{tf("order.vip_discount", { rate: rateText(order.pricing_snapshot.vip.discount_rate), date: fmtDate(order.pricing_snapshot.vip.expire_at) }, "会员折扣（{rate}，至 {date}）")}</span>
-              <span>−{formatBase(order.pricing_snapshot.vip_discount_amount_base ?? 0)}</span>
+              <span>−{orderMoney(order.pricing_snapshot.vip_discount_amount_base ?? 0)}</span>
             </div>
           )}
           {order.pricing_snapshot?.vip_skipped === "no_stack" && (
@@ -329,7 +331,7 @@ export function OrderDetailPage() {
           {!!order.pricing_snapshot?.coupon && (
             <div className="flex justify-between text-xs text-primary">
               <span>{tf("order.coupon_used", { name: pickLocalized(order.pricing_snapshot.coupon.name_i18n, order.pricing_snapshot.coupon.name, lang) }, "已用优惠券「{name}」")}</span>
-              <span>{couponRuleText(order.pricing_snapshot.coupon)}</span>
+              <span>{couponRuleText(order.pricing_snapshot.coupon, orderMoney)}</span>
             </div>
           )}
           <div className="flex justify-between font-bold"><span>{t("order.payable", "应付")}</span><span className="text-primary">{money(order.currency_actual_amount, symbol)}</span></div>
@@ -359,8 +361,8 @@ export function OrderDetailPage() {
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
-            <span>{tf("installment.paid_of", { paid: formatBase(instPaidBase), total: formatBase(instTotal) }, "已付 {paid} / 共 {total}")}</span>
-            {!instSettled && <span>{tf("installment.remaining", { amt: formatBase(instRemaining) }, "待付 {amt}")}</span>}
+            <span>{tf("installment.paid_of", { paid: orderMoney(instPaidBase), total: orderMoney(instTotal) }, "已付 {paid} / 共 {total}")}</span>
+            {!instSettled && <span>{tf("installment.remaining", { amt: orderMoney(instRemaining) }, "待付 {amt}")}</span>}
           </div>
           {instOverdueCount > 0 && <p className="text-xs text-destructive">{tf("installment.overdue_n", { n: instOverdueCount }, "逾期 {n} 期")}</p>}
 
@@ -393,7 +395,7 @@ export function OrderDetailPage() {
               return (
                 <li key={p.index} className="flex flex-wrap items-center gap-2 py-2 text-sm">
                   <span className="w-16 shrink-0">{isDeposit ? t("installment.deposit_tag", "首付") : tf("installment.period_tag", { n: p.index }, "第 {n} 期")}</span>
-                  <span className="font-medium">{formatBase(p.amount_base)}</span>
+                  <span className="font-medium">{orderMoney(p.amount_base)}</span>
                   {p.due_date && <span className="text-xs text-muted-foreground">{tf("installment.due", { date: fmtDate(p.due_date) }, "到期 {date}")}</span>}
                   <span className="ml-auto text-xs">
                     {paid ? <b className="text-primary">{t("installment.period_paid", "已付")}</b>
@@ -423,7 +425,7 @@ export function OrderDetailPage() {
             <div className="flex flex-col gap-2 border-t pt-3">
               <div className="flex flex-wrap items-center gap-2 text-sm">
                 <span className="text-muted-foreground">{t("installment.settle_now", "提前结清")}</span>
-                <b className="text-primary">{formatBase(instRemaining)}</b>
+                <b className="text-primary">{orderMoney(instRemaining)}</b>
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 <select aria-label={t("order.qr_channel", "扫码渠道")} className="h-9 rounded-md border bg-background px-2 text-sm" value={chosenQr} onChange={(e) => setQrMethod(e.target.value)}>
@@ -456,7 +458,7 @@ export function OrderDetailPage() {
             <div className="flex flex-col gap-3 border-t pt-3">
               <div className="flex flex-wrap items-center gap-2 text-sm">
                 <span className="text-muted-foreground">{t("order.available_balance", "可用余额")}</span>
-                <b className="text-primary">{money(user.balance, symbol)}</b>
+                <b className="text-primary">{formatDisplay(user.balance)}</b>
                 <span className="text-xs text-muted-foreground">{tf("order.balance_basis", { amt: formatBase(user.balance) }, "（{amt} 基准）")}</span>
               </div>
 
@@ -473,10 +475,11 @@ export function OrderDetailPage() {
                       size="sm" variant="outline" disabled={busy !== ""}
                       onClick={() => {
                         const cents = yuanToCents(partYuan);
+                        const baseCents = cents ? toBaseCents(cents) : 0;
                         const cap = Math.min(remaining, user.balance);
-                        if (!cents) { setActionError(tf("order.balance_part_need", { unit: baseUnit() }, "请填写余额支付的金额（{unit}）")); return; }
-                        if (cents > cap) { setActionError(tf("order.balance_part_max", { amt: money(cap, symbol) }, "余额部分最多 {amt}")); return; }
-                        const b = withPayPin({ order_id: order.id, amount_base: cents });
+                        if (!cents) { setActionError(tf("order.balance_part_need", { unit: getDisplaySymbol() }, "请填写余额支付的金额（{unit}）")); return; }
+                        if (baseCents > cap) { setActionError(tf("order.balance_part_max", { amt: formatDisplay(cap) }, "余额部分最多 {amt}")); return; }
+                        const b = withPayPin({ order_id: order.id, amount_base: baseCents });
                         if (!b) return;
                         setPartYuan("");
                         setPayPin("");
@@ -538,7 +541,7 @@ export function OrderDetailPage() {
           <div className="flex flex-wrap items-center gap-2">
             <p className="text-sm font-medium">{t("order.refund_records", "退款记录")}</p>
             <span className="ml-auto text-xs text-muted-foreground">
-              {tf("order.refund_summary", { amt: formatBase(refv.refunded_base), remain: formatBase(refv.remaining_refundable_base), n: refv.refunds.length }, "已退 {amt} · 未退 {remain}（共 {n} 笔）")}
+              {tf("order.refund_summary", { amt: orderMoney(refv.refunded_base), remain: orderMoney(refv.remaining_refundable_base), n: refv.refunds.length }, "已退 {amt} · 未退 {remain}（共 {n} 笔）")}
             </span>
           </div>
           <ol className="flex flex-col gap-2">
@@ -548,7 +551,7 @@ export function OrderDetailPage() {
                   <Badge variant={rf.status === "COMPLETED" ? "default" : rf.status === "REJECTED" ? "outline" : "secondary"}>
                     {(() => { const v = REFUND_STATUS_TEXT[rf.status]; return v === undefined ? rf.status : t("status.refund." + rf.status, v); })()}
                   </Badge>
-                  <span className="font-medium text-primary">{money(rf.amount_currency ?? rf.amount_base, rf.amount_currency === null ? getBaseSymbol() : symbol)}</span>
+                  <span className="font-medium text-primary">{rf.amount_currency === null ? orderMoney(rf.amount_base) : money(rf.amount_currency, symbol)}</span>
                   <span className="text-muted-foreground">{(() => { const v = REFUND_METHOD_TEXT[rf.refund_method]; return v === undefined ? rf.refund_method : t("status.refund_method." + rf.refund_method, v); })()}</span>
                   <span className="ml-auto text-muted-foreground">{fmtTime(rf.created_at)}</span>
                 </div>
@@ -561,10 +564,10 @@ export function OrderDetailPage() {
                   <p className="text-muted-foreground">{t("order.refund_full", "整单退款")}</p>
                 )}
                 {rf.reject_reason && <p className="text-destructive">{t("order.reject_reason", "驳回原因：")}{rf.reject_reason}</p>}
-                {rf.refund_split.balance > 0 && <p className="text-muted-foreground">{tf("order.refund_split_balance", { amt: formatBase(rf.refund_split.balance) }, "· 余额来源退回钱包 {amt} 基准")}</p>}
+                {rf.refund_split.balance > 0 && <p className="text-muted-foreground">{tf("order.refund_split_balance", { amt: formatDisplay(rf.refund_split.balance) }, "· 余额来源退回钱包余额 {amt}")}</p>}
                 {rf.refund_split.offline_qr > 0 && (
                   <p className="text-muted-foreground">
-                    {tf("order.refund_split_offline", { amt: formatBase(rf.refund_split.offline_qr) }, "· 扫码来源 {amt} 基准线下原路退回")}
+                    {tf("order.refund_split_offline", { amt: orderMoney(rf.refund_split.offline_qr) }, "· 扫码来源 {amt} 线下原路退回")}
                     {rf.refund_split.offline_done_at ? tf("order.refund_offline_done", { time: fmtTime(rf.refund_split.offline_done_at) }, "（已登记 {time}）") : t("order.refund_offline_pending", "（待后台登记）")}
                   </p>
                 )}
@@ -593,7 +596,7 @@ export function OrderDetailPage() {
               </p>
               <p>{t("order.invoice_email_label", "接收邮箱：")}{invc.invoice.email}</p>
               {invc.invoice.remark && <p>{t("order.remark_prefix", "备注：")}{invc.invoice.remark}</p>}
-              <p>{t("order.invoice_amount", "开票金额：")}{formatBase(invc.invoice.amount_base)}{t("order.invoice_basis", " 基准")}</p>
+              <p>{t("order.invoice_amount", "开票金额：")}{orderMoney(invc.invoice.amount_base)}</p>
               <p>
                 {t("order.invoice_applied_at", "申请于 ")}{fmtTime(invc.invoice.created_at)}
                 {invc.invoice.status === "issued" && invc.invoice.issued_at && (t("order.invoice_issued_at", " · 开具于 ") + fmtTime(invc.invoice.issued_at))}
@@ -601,7 +604,7 @@ export function OrderDetailPage() {
               </p>
             </div>
           ) : invc.can_apply ? (
-            <p className="text-sm text-muted-foreground">{tf("order.invoice_can_issue", { amt: formatBase(invc.actual_paid_base) }, "本单实付 {amt} 基准，可开具电子发票。")}</p>
+            <p className="text-sm text-muted-foreground">{tf("order.invoice_can_issue", { amt: orderMoney(invc.actual_paid_base) }, "本单实付 {amt} 可开具电子发票。")}</p>
           ) : (
             <p className="text-sm text-muted-foreground">{t("order.invoice_after_paid", "订单支付完成后即可申请发票。")}</p>
           )}

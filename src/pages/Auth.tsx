@@ -1,6 +1,6 @@
 import { useState, type FormEvent, type ReactNode } from "react";
 import { call, ApiError, newIdem, tokenStore } from "../api";
-import { navigate, Link, useQuery } from "../router";
+import { navigate, Link, useQuery, safeNext } from "../router";
 import { useSite } from "../site";
 import { BrandMark } from "../components/BrandMark";
 import { LanguagePicker } from "../components/LanguagePicker";
@@ -9,6 +9,7 @@ import { DialPhoneInput } from "../components/DialPhoneInput";
 import { DiffuseField } from "../components/DiffuseField";
 import { buildE164, intentCurrencyForDial, dialLabel } from "../phone";
 import { SUPPORT_EMAIL } from "../const";
+import { buyerErrText } from "../err-text";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -60,7 +61,7 @@ const AUTH_ERR: Record<string, { key: string; zh: string }> = { /* i18n-fallback
 function authErr(err: ApiError, t: (key: string, fallback?: string) => string): string {
   const hit = AUTH_ERR[err.code];
   if (hit) return t(hit.key, hit.zh);
-  return err.message || `${t("auth.error_prefix", "错误：")}${err.code}`;
+  return buyerErrText(err);
 }
 
 const BENEFITS = [ /* i18n-fallback */
@@ -138,6 +139,8 @@ function AuthShell({ title, subTitle, children }: { title: string; subTitle: str
 
 export function LoginPage() {
   const { refresh, config, t, tf, lang } = useSite();
+  // 被登录拦下来的页面会把原路径放进 ?next=，登录完回到那一页而不是「我的」
+  const next = safeNext(useQuery().next);
   const [mode, setMode] = useState<"username" | "phone">("username");
   const [username, setUsername] = useState("");
   const [dial, setDial] = useState("86");
@@ -168,7 +171,7 @@ export function LoginPage() {
       });
       tokenStore.user.set(r.token);
       await refresh();
-      navigate("/me");
+      navigate(next || "/me");
     } catch (err) {
       if (err instanceof ApiError) {
         const d = err.details as { captcha_required?: boolean } | undefined;
@@ -220,7 +223,7 @@ export function LoginPage() {
           {busy ? t("auth.logging_in", "登录中…") : t("auth.login_btn", "登 录")}
         </Button>
         <p className="text-center text-sm text-muted-foreground">
-          {t("auth.no_account", "还没有账号？")}<Link to="/register" className="font-semibold text-primary underline-offset-2 hover:underline">{t("auth.register_now", "立即注册")}</Link>
+          {t("auth.no_account", "还没有账号？")}<Link to={next ? `/register?next=${encodeURIComponent(next)}` : "/register"} className="font-semibold text-primary underline-offset-2 hover:underline">{t("auth.register_now", "立即注册")}</Link>
         </p>
         <p className="text-center text-xs text-muted-foreground">
           {/* 文档J §2.2：客服免注册可用，所以这里直接给访客一条入口，不再只是文字提示 */}
@@ -235,6 +238,7 @@ export function LoginPage() {
 export function RegisterPage() {
   const { refresh, config, currencies, t, tf, lang } = useSite();
   const query = useQuery();
+  const next = safeNext(query.next);
   const [form, setForm] = useState({
     username: "", password: "", nickname: "", email: "",
     phone_dial: "86", phone: "",
@@ -284,7 +288,7 @@ export function RegisterPage() {
       });
       tokenStore.user.set(r.token);
       await refresh();
-      navigate("/me");
+      navigate(next || "/me");
     } catch (err) {
       if (err instanceof ApiError) {
         // 提交即消耗题目（哪怕用户名占用等 409），too_fast 是唯一未消耗的错误 → 其余错误一律换题
@@ -358,7 +362,7 @@ export function RegisterPage() {
           {busy ? t("common.submitting", "提交中…") : t("auth.register_btn", "注册并登录")}
         </Button>
         <p className="text-center text-sm text-muted-foreground">
-          {t("auth.have_account", "已有账号？")}<Link to="/login" className="font-semibold text-primary underline-offset-2 hover:underline">{t("auth.go_login", "去登录")}</Link>
+          {t("auth.have_account", "已有账号？")}<Link to={next ? `/login?next=${encodeURIComponent(next)}` : "/login"} className="font-semibold text-primary underline-offset-2 hover:underline">{t("auth.go_login", "去登录")}</Link>
         </p>
       </form>
     </AuthShell>

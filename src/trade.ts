@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 import { ApiError, call } from "./api";
 import { formatBase, getBaseCode, getBaseSymbol } from "./const";
 import { text } from "./i18n";
+import { buyerErrText } from "./err-text";
 import type { CurrencyItem } from "./site";
 import { NON_METHOD_KEYS } from "./site";
 import type { InstallmentProductConfig } from "./installments";
@@ -11,7 +12,7 @@ import type { InstallmentProductConfig } from "./installments";
 export function shopErr(e: unknown): string {
   if (e instanceof ApiError) {
     if (e.code === "network_error") return text("trade.err_network", "网络异常或后端不可达，请稍后重试");
-    return e.message || text("trade.op_failed_code", "操作失败（{code}）", { code: e.code });
+    return buyerErrText(e);
   }
   return text("common.op_failed", "操作失败");
 }
@@ -371,6 +372,7 @@ export interface CouponCenterItem {
   per_user_limit: number;
   issued_count: number;
   my_held: number;
+  my_claimed: boolean;
   remaining_quota: number | null;
   can_claim: boolean;
   sold_out: boolean;
@@ -623,11 +625,14 @@ export const COUPON_REASON_TEXT: Record<string, string> = { /* i18n-fallback */
   already: "已处理",
 };
 
-/** 券面规则文案：满减券带门槛，立减券直接写面额 */
-export function couponRuleText(c: Pick<CouponBase, "coupon_type" | "threshold_amount_base" | "discount_amount_base">): string {
-  const cut = formatBase(c.discount_amount_base);
+/** 券面规则文案：满减券带门槛，立减券直接写面额；买家端传入展示币种格式化器，后台默认按记账本位币 */
+export function couponRuleText(
+  c: Pick<CouponBase, "coupon_type" | "threshold_amount_base" | "discount_amount_base">,
+  fmt: (cents: number) => string = formatBase,
+): string {
+  const cut = fmt(c.discount_amount_base);
   return c.coupon_type === "threshold"
-    ? text("trade.coupon_threshold", "满 {th} 减 {cut}", { th: formatBase(c.threshold_amount_base), cut })
+    ? text("trade.coupon_threshold", "满 {th} 减 {cut}", { th: fmt(c.threshold_amount_base), cut })
     : text("trade.coupon_instant", "立减 {cut}", { cut });
 }
 

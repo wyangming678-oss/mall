@@ -5,8 +5,12 @@ import { AppError } from "./errors.mjs";
 import { readOrder } from "./order_state.mjs";
 import { pageParams, pageResult, vUuid, vInt } from "./validate.mjs";
 
-// 首付比例：全站统一常量，不入迁移、不入商品配置（文档N D3）。
+// 首付比例：按档位取值（12 期 20%，其余 30%），不入迁移、不入商品配置。
+// 改这里必须同步 src/installments.ts 的 depositRatioFor（结算页预览与真金同口径）。
 export const DEPOSIT_RATIO = 30;
+export function depositRatioFor(n) {
+  return n === 12 ? 20 : DEPOSIT_RATIO;
+}
 // 可选期数全集（文档N D4）：商品只能从这个集合里配子集，买家只能从子集里选 N。
 export const INSTALLMENT_PERIODS = [2, 3, 6, 9, 12];
 const INSTALLMENT_BILL_COLS = "id,order_id,installment_index,amount_base,due_date,status,payment_id,paid_at,created_at,updated_at";
@@ -46,7 +50,8 @@ export function computeSchedule(totalBase, n) {
   const P = Math.max(0, Math.round(Number(totalBase) || 0));
   const periods = INSTALLMENT_PERIODS;
   if (!periods.includes(n)) throw new AppError(400, "invalid_request", "分期期数不合法", { allowed: periods });
-  const depositBase = Math.round((P * DEPOSIT_RATIO) / 100);
+  const ratio = depositRatioFor(n);
+  const depositBase = Math.round((P * ratio) / 100);
   const tailTotal = P - depositBase;
   const m = n - 1;
   const each = m > 0 ? Math.floor(tailTotal / m) : 0;
@@ -58,7 +63,7 @@ export function computeSchedule(totalBase, n) {
   return {
     n,
     total_base: P,
-    deposit_ratio: DEPOSIT_RATIO,
+    deposit_ratio: ratio,
     deposit_amount_base: depositBase,
     tail_each_base: each,
     last_amount_base: each + tailDiff,

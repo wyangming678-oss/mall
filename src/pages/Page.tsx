@@ -3,6 +3,7 @@ import { Link, useQuery } from "../router";
 import { useSite } from "../site";
 import { CartLoading } from "../components/CartLoading";
 import { pickLocalized } from "../const";
+import { useSeo } from "../seo";
 import type { StaticPage } from "../site";
 
 export function resolvePage(pages: Record<string, StaticPage> | undefined, slug: string, lang: string) {
@@ -15,10 +16,22 @@ export function PageView() {
   const { config, lang, ready, t } = useSite();
   const query = useQuery();
   const slug = query.slug ?? "";
+  const page = resolvePage(config?.pages, slug, lang);
+  const siteName = config?.brand.site_name ?? "";
+  const seoDesc = page?.body.replace(/\s+/g, " ").trim() ?? "";
+
+  // 早返回之前调用，Hook 顺序不随 ready/未命中变化
+  useSeo({
+    title: page?.title ? (siteName ? `${page.title} · ${siteName}` : page.title) : undefined,
+    description: seoDesc ? seoDesc.slice(0, 200) : undefined,
+    // 未命中的 slug 不给 canonical，也别让爬虫收录一个空页面
+    path: page ? `/page?slug=${encodeURIComponent(slug)}` : undefined,
+    type: "article",
+    noindex: ready && !page,
+  });
 
   if (!ready) return <div className="grid place-items-center py-16"><CartLoading label={t("common.loading", "正在加载…")} /></div>;
 
-  const page = resolvePage(config?.pages, slug, lang);
   if (!page) {
     return (
       <div className="mx-auto grid max-w-3xl place-items-center gap-3 px-4 py-16 text-center">

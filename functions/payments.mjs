@@ -8,6 +8,7 @@ import { channelRegistry, coinQuoteOf, coinSnapshot, enabledChannel, fulfillment
 import { applyStockChange } from "./inventory.mjs";
 import { changeBalance, vAmount } from "./wallet.mjs";
 import { assertLegalCombo, isExpired, readOrder, writeStatusLog } from "./order_state.mjs";
+import { onOrderCompletedReward } from "./distribution.mjs";
 import { markCouponUsed } from "./coupons.mjs";
 import { emit } from "./notify.mjs";
 import { onFirstRecharge, onOrderPaid } from "./invite.mjs";
@@ -234,7 +235,19 @@ async function settleInstallment(supabase, { order, operatorType = "system", ope
     content: `订单 ${order.order_no} 的全部分期已结清，感谢你的信任`,
     refType: "order", refId: order.id,
   });
-  return { advanced: true, settled: true, confirmed_base: confirmed, status_payment: "PAID" };
+  // 分销返佣补发（文档V 偏差 1）：分期单可能「先完结、后结清」，完结那一下 status_payment 还不是 PAID ⇒ 闸没过。
+  // 与 order_state.settleComplete 共用幂等键 dist:order:<订单id> ⇒ 两处都调也只落一笔；其余副作用刻意不重跑。
+  let distReward = null;
+  if (order.status_order === "COMPLETED") {
+    try {
+      distReward = await onOrderCompletedReward(supabase, { ...order, status_payment: "PAID" });
+    } catch { /* 返佣异常不回滚结清，重放补发 */ }
+  }
+  return {
+    advanced: true, settled: true, confirmed_base: confirmed, status_payment: "PAID",
+    dist_reward_granted: distReward?.granted === true,
+    dist_reward_amount: distReward?.reward_base ?? 0,
+  };
 }
 
 // —— 取消/关单时的分项处置：未确认→EXPIRED，已确认余额分项 refund_in 退还（文档B §3 末行）——

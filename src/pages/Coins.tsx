@@ -6,7 +6,7 @@ import { Link, RedirectTo } from "../router";
 import { useSite } from "../site";
 import { text } from "../i18n";
 import { dataText } from "../data-text";
-import { formatBase, pickLocalized } from "../const";
+import { formatDisplay, pickLocalized } from "../const";
 import { CartLoading } from "../components/CartLoading";
 import { SubHeader } from "../components/SubHeader";
 import { oneLine } from "../components/AddressFields";
@@ -136,7 +136,7 @@ function RedeemDialog({ itemId, onClose, onDone }: { itemId: string; onClose: ()
                 <div className="border-t border-dashed pt-3 text-sm">
                   <p className="font-medium">{pickLocalized(detail.coupon.name_i18n, detail.coupon.name, lang) || t("coupon.withdrawn", "券已下架")}</p>
                   <p className="text-xs text-muted-foreground">
-                    {detail.coupon.coupon_type === "threshold" ? tf("status.coupon_rule.threshold", { a: formatBase(detail.coupon.threshold_amount_base), b: formatBase(detail.coupon.discount_amount_base) }, "满 {a} 减 {b}") : tf("status.coupon_rule.direct", { b: formatBase(detail.coupon.discount_amount_base) }, "立减 {b}")}
+                    {detail.coupon.coupon_type === "threshold" ? tf("status.coupon_rule.threshold", { a: formatDisplay(detail.coupon.threshold_amount_base), b: formatDisplay(detail.coupon.discount_amount_base) }, "满 {a} 减 {b}") : tf("status.coupon_rule.direct", { b: formatDisplay(detail.coupon.discount_amount_base) }, "立减 {b}")}
                     {" · "}
                     {detail.coupon.valid_days > 0
                       ? tf("coin.valid_days", { n: detail.coupon.valid_days }, "领取后 {n} 天内有效")
@@ -261,7 +261,8 @@ export function CoinsPage() {
   }
 
   const bonusText = bonusScheduleText(overview?.rules.bonus_schedule);
-  const orderText = overview?.rules.order_reward_enabled ? orderRewardText(overview.rules.order_reward_rate_bp) : "";
+  const orderRateBp = overview ? (overview.rules.is_member ? overview.rules.member_order_reward_rate_bp : overview.rules.order_reward_rate_bp) : 0;
+  const orderText = overview?.rules.order_reward_enabled ? orderRewardText(orderRateBp) : "";
 
   return (
     <div className="mx-auto flex max-w-3xl flex-col gap-5 px-4 py-6">
@@ -272,12 +273,15 @@ export function CoinsPage() {
 
       {error && <p className="border-y border-border/70 px-1 py-3 text-sm text-destructive">{error}</p>}
 
-      {/* 余额带：品牌绿整幅，不套圆角卡片 */}
-      <section className="brand-gradient flex flex-col gap-1 px-5 py-5 text-white">
-        <span className="text-xs opacity-90">{t("coin.my_coins", "我的金币")}</span>
+      {/* 余额带：品牌绿整幅，不套圆角卡片；点击进金币明细页 */}
+      <Link to="/coins/records" className="brand-gradient flex flex-col gap-1 px-5 py-5 text-white">
+        <span className="flex items-center justify-between text-xs opacity-90">
+          {t("coin.my_coins", "我的金币")}
+          <span>{t("coin.records_entry", "明细 ›")}</span>
+        </span>
         <span className="text-3xl font-bold tabular-nums">{overview ? coinText(overview.balance) : "—"}</span>
         <span className="text-xs opacity-85">{tf("coin.total_earned_spent", { earned: overview ? coinText(overview.total_earned) : "—", spent: overview ? coinText(overview.total_spent) : "—" }, "累计获得 {earned} · 累计消耗 {spent}")}</span>
-      </section>
+      </Link>
 
       {/* 签到 */}
       <section className="flex flex-col gap-2 border-b border-border/70 pb-4">
@@ -322,25 +326,6 @@ export function CoinsPage() {
         )}
       </section>
 
-      {/* 金币流水 */}
-      {!!overview?.items.length && (
-        <section className="flex flex-col gap-2 border-t border-border/70 pt-4">
-          <p className="text-sm font-medium">{t("coin.detail_title", "金币明细")}</p>
-          <ul className="flex flex-col divide-y">
-            {overview.items.slice(0, 8).map((txn) => (
-              <li key={txn.id} className="flex flex-wrap items-center gap-2 py-2 text-sm">
-                <span className="w-20 shrink-0">{t("coin.type." + txn.txn_type, COIN_TXN_TEXT[txn.txn_type] ?? txn.txn_type)}</span>
-                <span className={(txn.amount >= 0 ? "text-primary" : "text-destructive") + " w-24 shrink-0 font-medium tabular-nums"}>
-                  {txn.amount >= 0 ? "+" : ""}{coinText(txn.amount)}
-                </span>
-                <span className="flex-1 truncate text-xs text-muted-foreground" title={dataText(txn.remark, text)}>{dataText(txn.remark, text)}</span>
-                <span className="text-xs text-muted-foreground">{t("wallet.balance_prefix", "余 ")}{coinText(txn.balance_after)}</span>
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
-
       {openItem && (
         <RedeemDialog
           itemId={openItem}
@@ -355,6 +340,79 @@ export function CoinsPage() {
             void load(type);
           }}
         />
+      )}
+    </div>
+  );
+}
+
+/** CI6 金币明细：独立页（从 /coins 余额带进入），offset 分页 */
+export function CoinRecordsPage() {
+  const { user, config, ready, t, tf } = useSite();
+  const [rows, setRows] = useState<CoinOverview["items"]>([]);
+  const [balance, setBalance] = useState<number | null>(null);
+  const [next, setNext] = useState<number | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const enabled = config?.switches?.coins === true;
+
+  const load = useCallback(async (offset: number) => {
+    setLoading(true);
+    try {
+      const ov = await call<CoinOverview>("coin/overview", { token: "user", query: { offset } });
+      setBalance(ov.balance);
+      setRows((prev) => (offset === 0 ? ov.items : [...prev, ...ov.items]));
+      setNext(ov.next_offset);
+      setError("");
+    } catch (e) {
+      setError(shopErr(e));
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => { void lazyTick("user"); }, []);
+  useEffect(() => { if (ready && user && enabled) void load(0); }, [ready, user, enabled, load]);
+
+  if (!ready) return <div className="grid place-items-center py-16"><CartLoading label={t("coin.loading", "正在加载金币中心…")} /></div>;
+  if (!user) return <RedirectTo to="/login" />;
+
+  return (
+    <div className="mx-auto flex max-w-3xl flex-col gap-4 px-4 py-6">
+      <SubHeader title={t("coin.records_title", "金币明细")} back="/coins" />
+      <p className="flex items-baseline justify-between border-b border-border/70 pb-3">
+        <span className="text-sm text-muted-foreground">{t("coin.my_coins", "我的金币")}</span>
+        <b className="text-2xl tabular-nums text-primary">{balance === null ? "—" : coinText(balance)}</b>
+      </p>
+      {error && <p className="text-sm text-destructive">{error}</p>}
+      {loading && !rows.length && <div className="grid place-items-center py-14"><CartLoading label={t("coin.loading", "正在加载金币中心…")} /></div>}
+      {!loading && !rows.length && !error && (
+        <p className="border-y border-border/70 py-10 text-center text-sm text-muted-foreground">{t("coin.records_empty", "还没有金币记录。")}</p>
+      )}
+      {!!rows.length && (
+        <ul className="flex flex-col divide-y">
+          {rows.map((txn) => (
+            <li key={txn.id} className="flex flex-col gap-1 py-3 text-sm">
+              <span className="flex flex-wrap items-center gap-2">
+                <span className="w-20 shrink-0">{t("coin.type." + txn.txn_type, COIN_TXN_TEXT[txn.txn_type] ?? txn.txn_type)}</span>
+                <span className={(txn.amount >= 0 ? "text-primary" : "text-destructive") + " w-24 shrink-0 font-medium tabular-nums"}>
+                  {txn.amount >= 0 ? "+" : ""}{coinText(txn.amount)}
+                </span>
+                <span className="ml-auto text-xs text-muted-foreground">{t("wallet.balance_prefix", "余 ")}{coinText(txn.balance_after)}</span>
+              </span>
+              <span className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+                <span className="min-w-0 truncate" title={dataText(txn.remark, text)}>{dataText(txn.remark, text) || t("coin.no_remark", "—")}</span>
+                <span>{fmtDate(txn.created_at)}</span>
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+      {next !== null && (
+        <div className="grid place-items-center py-2">
+          <Button variant="outline" size="sm" disabled={loading} onClick={() => void load(next)}>
+            {loading ? t("common.loading", "加载中…") : tf("coin.records_more", { n: rows.length }, "加载更多（已显示 {n} 条）")}
+          </Button>
+        </div>
       )}
     </div>
   );

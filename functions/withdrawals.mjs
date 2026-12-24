@@ -5,6 +5,7 @@ import { AppError } from "./errors.mjs";
 import { adminGuard, writeAudit } from "./permissions.mjs";
 import { changeBalance, vAmount } from "./wallet.mjs";
 import { getMergedConfig } from "./config.mjs";
+import { assertKycApproved } from "./kyc.mjs";
 import { emit } from "./notify.mjs";
 import { nowIso, pageParams, pageResult, vEnum, vStr, vUuid } from "./validate.mjs";
 
@@ -98,6 +99,8 @@ export async function withdrawApply(supabase, principal, body) {
   const { config } = await getMergedConfig(supabase);
   const cfg = config.withdraw;
   if (!cfg.enabled) throw new AppError(409, "withdraw_disabled", "提现功能未开启", null);
+  // U14 闸门①：开关开着时，出金前必须实名通过（开关一关此处自动松开，扣款一分不跑）
+  await assertKycApproved(supabase, principal.id, config);
 
   const amountBase = vAmount(body.amount_base, "amount_base", { min: 1, max: AMT_MAX });
   if (amountBase < cfg.min_amount_base) {

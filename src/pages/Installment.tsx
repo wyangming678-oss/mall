@@ -4,10 +4,11 @@ import { useCallback, useEffect, useState } from "react";
 import { call } from "../api";
 import { Link, RedirectTo } from "../router";
 import { useSite } from "../site";
-import { formatBase } from "../const";
+import { formatDisplay } from "../const";
 import { CartLoading } from "../components/CartLoading";
 import { SubHeader } from "../components/SubHeader";
 import { ProductCard } from "../components/ProductCard";
+import { ProductToolbar, normalizeSort } from "../components/ProductToolbar";
 import { Button } from "@/components/ui/button";
 import { useCatalogProducts } from "../catalog";
 import { fmtDate, fmtTime, shopErr } from "../trade";
@@ -24,10 +25,51 @@ function Progress({ paid, n }: { paid: number; n: number }) {
   );
 }
 
+const TIERS = ["tier_3", "tier_6", "tier_9", "tier_12"] as const;
+const ACK_PREFIX = "mall:installment-tiers-ack:";
+
+/** 档位提示：每账户只弹一次（登录按 users.id，未登录按 anon），ack 写 localStorage */
+function TierDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const { t } = useSite();
+  if (!open) return null;
+  return (
+    <div className="fixed inset-0 z-40 flex items-end justify-center bg-black/40 p-0 sm:items-center sm:p-4" onClick={onClose} role="dialog" aria-modal="true" aria-label={t("installment.tiers_title", "分期档位")}>
+      <div className="w-full max-w-md border border-border/70 bg-background" onClick={(e) => e.stopPropagation()}>
+        <p className="border-b px-4 py-3 text-sm font-bold">{t("installment.tiers_title", "分期档位")}</p>
+        <ul className="flex flex-col divide-y divide-border/70 px-4 text-sm">
+          {TIERS.map((k) => <li key={k} className="py-3">{t(`installment.${k}`, k)}</li>)}
+        </ul>
+        <div className="border-t px-4 py-3">
+          <Button className="w-full" onClick={onClose}>{t("installment.tier_ok", "我知道了")}</Button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export function InstallmentPage() {
-  const { config, ready, t } = useSite();
+  const { config, ready, user, t } = useSite();
   const enabled = config?.switches?.installment === true;
-  const { items, loading, error, hasMore, loadMore } = useCatalogProducts({ installment: true });
+  const [brand, setBrand] = useState("");
+  const [typeId, setTypeId] = useState("");
+  const [sort, setSort] = useState("default");
+  const [tiersOpen, setTiersOpen] = useState(false);
+  const { items, loading, error, hasMore, loadMore } = useCatalogProducts({
+    installment: true,
+    brand,
+    category_id: typeId || null,
+    sort,
+  });
+
+  const ackKey = ACK_PREFIX + (user?.id ?? "anon");
+  useEffect(() => {
+    if (!ready || !enabled) return;
+    try { if (!localStorage.getItem(ackKey)) setTiersOpen(true); } catch { /* 隐私模式忽略 */ }
+  }, [ready, enabled, ackKey]);
+  const closeTiers = () => {
+    try { localStorage.setItem(ackKey, "1"); } catch { /* 隐私模式忽略 */ }
+    setTiersOpen(false);
+  };
 
   if (!ready) return <div className="grid place-items-center py-16"><CartLoading label={t("installment.loading", "正在加载…")} /></div>;
   return (
@@ -41,7 +83,18 @@ export function InstallmentPage() {
         <p className="py-10 text-center text-sm text-muted-foreground">{t("installment.zone_disabled", "分期功能当前未开启。")}</p>
       ) : (
         <>
-          <p className="text-xs text-muted-foreground">{t("installment.zone_note", "支持分期的商品可选 2/3/6/9/12 期，首付 30% 到账即发货，尾款按月支付、0 利息。")}</p>
+          <p className="text-xs text-muted-foreground">
+            {t("installment.zone_note", "")}{" "}
+            <button type="button" onClick={() => setTiersOpen(true)} className="text-primary underline">{t("installment.tiers_title", "分期档位")}</button>
+          </p>
+          <ProductToolbar
+            brand={brand}
+            onBrand={setBrand}
+            typeId={typeId}
+            onType={setTypeId}
+            sort={normalizeSort(sort)}
+            onSort={setSort}
+          />
           {error && <p className="text-sm text-destructive">{error}</p>}
           {loading && !items.length && <div className="grid place-items-center py-14"><CartLoading label={t("installment.store_loading", "正在加载分期商品…")} /></div>}
           {!loading && !items.length && (
@@ -61,6 +114,7 @@ export function InstallmentPage() {
               )}
             </>
           )}
+          <TierDialog open={tiersOpen} onClose={closeTiers} />
         </>
       )}
     </div>
@@ -128,8 +182,8 @@ export function InstallmentMyPage() {
               </div>
               <Progress paid={r.paid_count} n={r.n} />
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
-                <span>{tf("installment.paid_of", { paid: formatBase(r.paid_base), total: formatBase(r.paid_base + r.remaining_base) }, "已付 {paid} / 共 {total}")}</span>
-                {!settled && <span>{tf("installment.remaining", { amt: formatBase(r.remaining_base) }, "待付 {amt}")}</span>}
+                <span>{tf("installment.paid_of", { paid: formatDisplay(r.paid_base), total: formatDisplay(r.paid_base + r.remaining_base) }, "已付 {paid} / 共 {total}")}</span>
+                {!settled && <span>{tf("installment.remaining", { amt: formatDisplay(r.remaining_base) }, "待付 {amt}")}</span>}
               </div>
               {!settled && r.next_due_date && (
                 <p className={"text-xs " + (overdue ? "text-destructive" : "text-muted-foreground")}>

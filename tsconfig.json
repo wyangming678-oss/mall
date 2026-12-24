@@ -35,6 +35,8 @@
     "node_modules",
     "dist",
     "functions",
-    "dev"
+    "dev",
+    "deploy",
+    "api"
   ]
 }

@@ -10,6 +10,7 @@ import { paymentsWithProofs, settlePaymentsOnCancel } from "./payments.mjs";
 import { lockCoupon, priceCouponForOrder, releaseCoupon } from "./coupons.mjs";
 import { activeVip, vipDiscountOfLines } from "./vip.mjs";
 import { INSTALLMENT_PERIODS, parseInstallmentConfig, snapshotInstallment } from "./installments.mjs";
+import { assertKycApproved } from "./kyc.mjs";
 import { nowIso, pageParams, pageResult, vInt, vStr, vUuid, countRows } from "./validate.mjs";
 import { emit } from "./notify.mjs";
 
@@ -123,6 +124,8 @@ export async function createOrder(supabase, principal, body) {
     if (!INSTALLMENT_PERIODS.includes(installmentN)) {
       throw new AppError(400, "invalid_request", "分期期数不合法", { allowed: INSTALLMENT_PERIODS });
     }
+    // U14 闸门②：分期 = 赊账出金，实名开关开着时先过实名；全额单永不采集证件（也不受本闸影响）
+    await assertKycApproved(supabase, principal.id, config);
   }
   // 分期单必须先过「个人信息填写 + 购买须知确认页」；全额单一律不采集、不落库（不留 PII）
   const installmentProfile = installmentN !== null ? parseInstallmentProfile(body.installment_profile) : null;

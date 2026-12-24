@@ -9,6 +9,13 @@ export const PERMISSION_POINTS = [
   "order.read", "order.operate", "order.ship",
   "payment.review", "refund.review", "refund.offline_done",
   "withdraw.review",
+  "kyc.review",
+  // 文档V V37：分销（看返佣规则/分销员/成交明细 + 改率与总开关）。默认只给 super_admin（照 kyc.review 口径），
+  // 现网 manager 那 32 项是写死的集合 ⇒ 新点不会自动生效，要他后台勾或再跑一次全量替换。
+  "distribution.manage",
+  // shop-plan §7：店铺代发货市场（开店/选品/库存/星级/信誉/成本价/规则 + 总开关）。同 distribution.manage 口径：
+  // 默认只 super_admin（走 "*"）拿到，operator/support 不自动生效 ⇒ 要他后台角色页勾，零发布。
+  "shop.manage",
   "product.read", "product.manage", "stock.adjust",
   "coupon.manage", "coupon.grant",
   "coin.manage", "coin.fulfill", "coin.adjust",

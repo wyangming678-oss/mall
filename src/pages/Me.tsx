@@ -4,6 +4,7 @@ import { Link, navigate, RedirectTo } from "../router";
 import { useSite } from "../site";
 import { displayAmount } from "../const";
 import { rateText, usableCurrencyCode, type MeResult, type VipView } from "../trade";
+import { kycStatusText, type KycMine } from "../kyc";
 import { CartLoading } from "../components/CartLoading";
 import { useAssetUrl } from "../components/BrandMark";
 import { useUnreadTick } from "../notify";
@@ -27,6 +28,7 @@ const ICON_PATH: Record<string, string> = {
   truck: "M3 7h11v9H3Z M14 10h4l3 3v3h-7 M7 19a1.6 1.6 0 1 0 0-3.2A1.6 1.6 0 0 0 7 19Z M17 19a1.6 1.6 0 1 0 0-3.2A1.6 1.6 0 0 0 17 19Z",
   crown: "M4 8l4 3 4-6 4 6 4-3-1.5 10h-13Z",
   gift: "M4 11h16v9H4Z M4 7h16v4H4Z M12 7v13 M12 7a2.5 2.5 0 1 0-2-4c1 0 2 1 2 4Z M12 7a2.5 2.5 0 1 1 2-4c-1 0-2 1-2 4Z",
+  idcard: "M3 6h18v12H3Z M8.4 10.8a1.9 1.9 0 1 0 0-3.8 1.9 1.9 0 0 0 0 3.8Z M5.3 16.2c.6-1.7 1.8-2.5 3.1-2.5s2.5.8 3.1 2.5 M14 9h4 M14 12.5h4 M14 16h2.5",
 };
 
 function Icon({ name, className = "size-5" }: { name: keyof typeof ICON_PATH; className?: string }) {
@@ -85,6 +87,7 @@ export function MePage() {
   const { user, currencies, config, ready, refresh, t, tf } = useSite();
   const [vip, setVip] = useState<VipView | null>(null);
   const [chatUnread, setChatUnread] = useState(0);
+  const [kyc, setKyc] = useState<KycMine | null>(null);
   const [orderCounts, setOrderCounts] = useState<Record<string, number>>({});
   const avatarPreviewUrl = useAssetUrl(user?.avatar_key ?? null);
 
@@ -108,6 +111,14 @@ export function MePage() {
       .then((r) => setOrderCounts(r.counts_by_status ?? {}))
       .catch(() => setOrderCounts({}));
   }, [user]);
+
+  // 实名认证入口只在开关打开时才查（现网 D19 未应用前表不存在，函数侧同样兜了这层）；失败静默
+  useEffect(() => {
+    if (!user || !config?.switches?.kyc) { setKyc(null); return; }
+    call<KycMine>("kyc/mine", { token: "user" })
+      .then(setKyc)
+      .catch(() => setKyc(null));
+  }, [user, config?.switches?.kyc]);
 
   if (!ready) return <div className="grid place-items-center py-14"><CartLoading label={t("me.loading", "正在加载账户信息…")} /></div>;
   if (!user) return <RedirectTo to="/login" />;
@@ -151,6 +162,9 @@ export function MePage() {
             <span className="shrink-0 border px-1.5 py-0.5 text-[11px] text-muted-foreground">
               {user.status === "active" ? t("me.status_active", "正常") : t("me.status_disabled", "已禁用")}
             </span>
+            {kyc?.status === "APPROVED" && (
+              <span className="shrink-0 border border-primary px-1.5 py-0.5 text-[11px] text-primary">{t("kyc.badge", "已实名")}</span>
+            )}
           </div>
           <p className="text-xs text-muted-foreground">@{user.username}</p>
           <p className="text-xs text-muted-foreground">
@@ -194,6 +208,10 @@ export function MePage() {
         <RowLink icon="shield" label={t("me.pay_pw_title", "支付密码")} to="/me/payment-password"
           hint={user.has_payment_password ? t("me.pay_pw_on", "已设置") : t("me.pay_pw_off", "未设置")} />
         <RowLink icon="globe" label={t("me.language", "界面语言")} to="/me/language" />
+        {config?.switches?.kyc && (
+          <RowLink icon="idcard" label={t("kyc.title", "实名认证")} to="/me/realname"
+            hint={kyc ? kycStatusText(kyc.status, t) : undefined} />
+        )}
         <RowLink icon="address" label={t("me.link_addresses", "收货地址")} to="/me/addresses" />
         <RowLink icon="coupon" label={t("me.link_coupons", "我的券包")} to="/coupons" />
         <RowLink icon="invoice" label={t("me.link_invoices", "我的发票")} to="/me/invoices" />

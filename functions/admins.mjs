@@ -11,10 +11,11 @@ import { changeBalance } from "./wallet.mjs";
 import { storageClient } from "./files.mjs";
 import { NON_METHOD_KEYS } from "./channels.mjs";
 import { unusedCouponCounts } from "./coupons.mjs";
+import { activeVipExpiryMap } from "./vip.mjs";
 import { guardLoginAttempt, noteLoginFail, loginFailFeedback } from "./security.mjs";
 import { normalizePhoneString, toE164 } from "./phone.mjs";
 import { LANGS, publicUser, resolveRegisterCurrency } from "./users.mjs";
-import { vStr, vEnum, vInt, vUuid, vJson, nowIso } from "./validate.mjs";
+import { vStr, vEnum, vInt, vUuid, vJson, vBool, nowIso } from "./validate.mjs";
 
 const USERNAME_RE = /^[a-zA-Z0-9_]{3,20}$/;
 
@@ -265,6 +266,8 @@ export async function listUsers(supabase, request, query) {
   const { data } = await list.order("created_at", { ascending: false }).range(offset, offset + limit - 1);
   const rows = data ?? [];
   const couponCounts = await unusedCouponCounts(supabase, rows.map((u) => u.id));
+  // 会员标签：整页一次批量读当前有效权益，后台用户列表要能一眼分出会员/普通用户
+  const vipExpiry = await activeVipExpiryMap(supabase, rows.map((u) => u.id));
   return ok({
     total: Number.isSafeInteger(total) ? total : 0,
     offset,
@@ -272,7 +275,12 @@ export async function listUsers(supabase, request, query) {
     items: rows.map((u) => {
       // 支付密码哈希属敏感列，只对外暴露「是否已设」布尔，绝不外泄哈希
       const { payment_password_hash, ...rest } = u;
-      const base = { ...rest, has_payment_password: Boolean(payment_password_hash), coupon_unused: couponCounts.get(u.id) ?? 0 };
+      const base = {
+        ...rest,
+        has_payment_password: Boolean(payment_password_hash),
+        coupon_unused: couponCounts.get(u.id) ?? 0,
+        vip_expire_at: vipExpiry.get(u.id) ?? null,
+      };
       if (canIp) return base;
       const { register_ip, last_login_ip, last_login_at, ...noIp } = base;
       return noIp;
@@ -615,7 +623,11 @@ export async function saveCurrency(supabase, request, body) {
   const code = vStr(body.code, "code", { min: 3, max: 3, pattern: /^[A-Z]{3}$/ });
   const symbol = vStr(body.symbol, "symbol", { min: 1, max: 8 });
   const nameI18n = vJson(body.name_i18n ?? {}, "name_i18n");
-  const rateScaled = vInt(body.rate_scaled, "rate_scaled", { min: 1, max: 999999999 });
+  // rate_scaled 是 bigint，ARS 这类高面值币种要 1.5e9，旧上限 999999999 会挡住
+  const { config } = await getMergedConfig(supabase);
+  // 本位币对自身恒为 1:1：写歪会让 formatBase/展示换算整体失真，这里强制归一到 1e6
+  const isBase = (config.currency?.base ?? "") === code;
+  const rateScaled = isBase ? 1_000_000 : vInt(body.rate_scaled, "rate_scaled", { min: 1, max: 1e15 });
   const status = vEnum(body.status ?? "on", "status", ["on", "off"]);
   const { data: existing } = await supabase.from("currencies").select("id").eq("code", code).maybeSingle();
   if (existing) {
@@ -640,21 +652,33 @@ export async function saveCurrency(supabase, request, body) {
   return ok({ code, rate_scaled: rateScaled, status });
 }
 
-// —— AN4b 站点本位币切换（site.currency，⚠；写 site_config "currency"，零迁移）——
-// 记账币种，只重贴标签/影响未来展示换算；历史订单已按下单汇率快照，不受影响。
+// —— AN4b 币种设置：记账本位币 + 前台展示币种（site.currency，⚠；写 site_config "currency"，零迁移）——
+// 前端按 display 展示价格；base 只影响记账与展示换算的分母，切换 base 不会自动换算已录价格。
 export async function saveCurrencyBase(supabase, request, body) {
   const actor = await requirePrincipal(supabase, request, "admin");
   requirePermission(await loadAdminPermissions(supabase, actor.id), "site.currency");
-  const base = vStr(body.base, "base", { min: 3, max: 3, pattern: /^[A-Z]{3}$/ });
-  const currency = await getCurrency(supabase, base);
-  if (!currency) return fail("invalid_request", "本位币需为已启用币种", { base });
-  await saveConfigKeys(supabase, actor.id, { currency: { base } });
+  const { config } = await getMergedConfig(supabase);
+  const cur = config.currency ?? {};
+  const base = body.base === undefined ? (cur.base ?? "") : vStr(body.base, "base", { min: 3, max: 3, pattern: /^[A-Z]{3}$/ });
+  const display = body.display === undefined ? (cur.display || base) : vStr(body.display, "display", { min: 3, max: 3, pattern: /^[A-Z]{3}$/ });
+  const autoRate = body.auto_rate === undefined ? (cur.auto_rate ?? true) : vBool(body.auto_rate, "auto_rate");
+  if (!base || !display) return fail("invalid_request", "需指定本位币或展示币种");
+  const baseRow = await getCurrency(supabase, base);
+  if (!baseRow) return fail("invalid_request", "本位币需为已启用币种", { base });
+  const displayRow = await getCurrency(supabase, display);
+  if (!displayRow) return fail("invalid_request", "展示币种需为已启用币种", { display });
+  await saveConfigKeys(supabase, actor.id, { currency: { base, display, auto_rate: autoRate } });
+  // 本位币对自身必须 1:1；切换后把新本位币的汇率归一到 1e6，否则展示换算会按旧汇率放大/缩小
+  await supabase.from("currencies").update({ rate_scaled: 1_000_000, updated_at: nowIso() }).eq("code", base).neq("rate_scaled", 1_000_000);
   await writeAudit(supabase, {
     adminId: actor.id, action: "site.currency_base", targetType: "site_config", targetId: null,
-    detail: { base, symbol: currency.symbol },
+    detail: { base, display, auto_rate: autoRate, symbol: baseRow.symbol, display_symbol: displayRow.symbol },
   });
-  const { config, configVersion } = await getMergedConfig(supabase);
-  return ok({ base: config.currency.base, config_version: configVersion });
+  const merged = await getMergedConfig(supabase);
+  return ok({
+    base: merged.config.currency.base, display: merged.config.currency.display,
+    auto_rate: merged.config.currency.auto_rate ?? true, config_version: merged.configVersion,
+  });
 }
 
 // —— AN5 语言包保存（content.manage）——

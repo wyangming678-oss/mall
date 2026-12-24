@@ -3,11 +3,34 @@
   "framework": "vite",
   "buildCommand": "npm run build",
   "outputDirectory": "dist",
+  "regions": ["gru1"],
+  "headers": [
+    {
+      "source": "/assets/(.*)",
+      "headers": [{ "key": "Cache-Control", "value": "public, max-age=31536000, immutable" }]
+    }
+  ],
   "rewrites": [
     {
       "source": "/functions/v1/app/:path*",
-      "destination": "https://mall.wyangming678-oss.deno.net/functions/v1/app/:path*"
+      "destination": "/api/functions/v1/app/dispatch?_p=:path*"
     },
-    { "source": "/(.*)", "destination": "/index.html" }
+    { "source": "/robots.txt", "destination": "/api/seo?kind=robots" },
+    { "source": "/sitemap.xml", "destination": "/api/seo?kind=sitemap" },
+    {
+      "source": "/product",
+      "has": [
+        {
+          "type": "header",
+          "key": "user-agent",
+          "value": ".*(facebookexternalhit|facebookplatform|Facebot|Googlebot|[Ww]hats[Aa]pp|[Tt]elegram[Bb]ot|[Tt]witterbot|[Ss]lackbot|[Dd]iscordbot|[Ll]inked[Ii]n[Bb]ot|[Pp]interest|[Ss]kype[Uu]ri[Pp]review).*"
+        }
+      ],
+      "destination": "/api/seo?kind=product"
+    },
+    { "source": "/((?!functions/|api/).*)", "destination": "/index.html" }
+  ],
+  "crons": [
+    { "path": "/api/cron/tasks", "schedule": "0 1 * * *" }
   ]
 }

@@ -1,7 +1,7 @@
-// 二级页「我的邀请」：邀请码/链接/海报 + 邀请统计 + 奖励流水
+// 二级页「我的邀请」：邀请码/链接/海报 + 邀请统计 + 奖励流水 + 分销返佣卡（文档V D1）
 import { useEffect, useState } from "react";
 import { call } from "../api";
-import { RedirectTo } from "../router";
+import { Link, RedirectTo } from "../router";
 import { useSite } from "../site";
 import { displayAmount, getBaseSymbol } from "../const";
 import { usableCurrencyCode } from "../trade";
@@ -22,6 +22,14 @@ interface InviteSummary {
   reward_coin_amounts: { PENDING: number; AVAILABLE: number; REVOKED: number };
   rewards: InviteReward[];
   rules: { first_register_enabled: boolean; first_order_enabled: boolean; note: string };
+}
+
+interface DistCard {
+  switch_on: boolean; eligible: boolean; kyc_status: string; rate_bp: number;
+  today_granted_base: number; month_granted_base: number; total_granted_base: number;
+  total_clawback_base: number; withdrawn_base: number;
+  pending_count: number; pending_estimated_base: number; invited_count: number;
+  recent: { id: string; amount: number; remark: string; created_at: string }[];
 }
 
 const TRIGGER_LABEL: Record<string, string> = { /* i18n-fallback */
@@ -46,12 +54,15 @@ function Stat({ label, value }: { label: string; value: string }) {
 export function InvitePage() {
   const { user, currencies, config, campaign, ready, t, tf } = useSite();
   const [invite, setInvite] = useState<InviteSummary | null>(null);
+  const [dist, setDist] = useState<DistCard | null>(null);
   const [showPoster, setShowPoster] = useState(false);
   const [copied, setCopied] = useState("");
 
   useEffect(() => {
     if (!user) return;
     call<InviteSummary>("invite/summary", { token: "user" }).then(setInvite).catch(() => setInvite(null));
+    // 分销开关关着时后端回空壳，卡片整块不渲染（现网默认关＝看不见，不留死入口）
+    call<DistCard>("distribution/mine", { token: "user" }).then(setDist).catch(() => setDist(null));
   }, [user]);
 
   if (!ready) return <div className="grid place-items-center py-14"><CartLoading label={t("me.loading", "正在加载账户信息…")} /></div>;
@@ -60,6 +71,9 @@ export function InvitePage() {
   // 奖励金额按账号币种展示；账号币种已下架时回落站点本位币，不再假设人民币存在
   const currency = currencies.find((c) => c.code === usableCurrencyCode(currencies, user.currency_code)) ?? null;
   const inviteLink = invite ? `${location.origin}${invite.invite_link}` : "";
+  // 分销台账存的是分，展示走与余额同一套换算；流水 remark 是函数侧中文，一律不上界面
+  const money = (base: number) => displayAmount(base, currency?.rate_scaled ?? 1e6, currency?.symbol ?? getBaseSymbol());
+  const pct = (dist?.rate_bp ?? 0) / 100;
 
   async function copyLink() {
     try {
@@ -74,6 +88,51 @@ export function InvitePage() {
   return (
     <div className="mx-auto flex max-w-3xl flex-col gap-4 px-4 py-5">
       <SubHeader title={t("me.invite_title", "我的邀请")} />
+
+      {dist?.switch_on ? (
+        <section className="flex flex-col gap-2 border-b border-border/70 pb-4 text-sm">
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <b>{t("me.dist_title", "分销返佣")}</b>
+            <span className="text-xs text-muted-foreground">
+              {tf("me.dist_rate", { pct: Number.isInteger(pct) ? String(pct) : pct.toFixed(1) }, "按下级实付的 {pct}% 返佣")}
+            </span>
+          </div>
+          {dist.eligible ? (
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+              <Stat label={t("me.dist_today", "今日已返")} value={money(dist.today_granted_base)} />
+              <Stat label={t("me.dist_month", "本月已返")} value={money(dist.month_granted_base)} />
+              <Stat label={t("me.dist_total", "累计已返")} value={money(dist.total_granted_base)} />
+              <Stat label={t("me.dist_pending", "待入账")} value={money(dist.pending_estimated_base)} />
+            </div>
+          ) : dist.kyc_status === "PENDING" ? (
+            <p className="text-muted-foreground">{t("me.dist_pending_review", "实名审核中，通过后返佣自动生效")}</p>
+          ) : (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-muted-foreground">{t("me.dist_need_realname", "完成实名认证后即可开始拿返佣")}</span>
+              <Link to="/me/realname" className="border border-border px-3 py-1 text-xs hover:bg-accent">
+                {t("me.dist_go_realname", "去认证")}
+              </Link>
+            </div>
+          )}
+          <p className="text-xs text-muted-foreground">
+            {tf("me.dist_withdrawn", { n: money(dist.withdrawn_base) }, "已提现 {n}")}
+            {dist.pending_count > 0 ? ` · ${tf("me.dist_open_orders", { n: dist.pending_count }, "{n} 笔好友订单待收货")}` : ""}
+            {dist.total_clawback_base > 0 ? ` · ${tf("me.dist_clawed", { n: money(dist.total_clawback_base) }, "退款扣回 {n}")}` : ""}
+          </p>
+          {dist.recent.length > 0 ? (
+            <ul className="flex flex-col gap-1">
+              {dist.recent.slice(0, 5).map((r) => (
+                <li key={r.id} className="flex items-center justify-between gap-2 border-b border-dashed py-1 last:border-0">
+                  <span className="text-xs text-muted-foreground">{r.created_at.slice(0, 10)}</span>
+                  <span>{money(r.amount)}</span>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="text-xs text-muted-foreground">{t("me.dist_none", "好友下单收货后，返佣自动进余额。")}</p>
+          )}
+        </section>
+      ) : null}
 
       <div className="flex flex-col gap-3 text-sm">
         {invite ? (

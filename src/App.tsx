@@ -1,4 +1,4 @@
-import { type CSSProperties } from "react";
+import { lazy, Suspense, type CSSProperties } from "react";
 import { usePath, Link } from "./router";
 import { useKeyboardInset } from "./viewport";
 import { SiteProvider, useSite } from "./site";
@@ -17,6 +17,7 @@ import { MessagesPage } from "./pages/Messages";
 import { AddressesPage } from "./pages/Addresses";
 import { WishlistPage } from "./pages/Wishlist";
 import { InvoicesPage } from "./pages/Invoices";
+import { RealNamePage } from "./pages/RealName";
 import { PageView } from "./pages/Page";
 import { SupportPage } from "./pages/Support";
 import { VipPage } from "./pages/Vip";
@@ -30,12 +31,14 @@ import { OrderDetailPage } from "./pages/OrderDetail";
 import { CouponsPage } from "./pages/Coupons";
 import { CouponCenterPage } from "./pages/CouponCenter";
 import { WalletPage } from "./pages/Wallet";
-import { CoinsPage } from "./pages/Coins";
+import { CoinsPage, CoinRecordsPage } from "./pages/Coins";
 import { CoinRedemptionsPage } from "./pages/CoinRedemptions";
 import { InstallmentPage, InstallmentMyPage } from "./pages/Installment";
 import { SecondFloorPage } from "./pages/SecondFloor";
 import { Splash } from "./pages/Splash";
-import AdminApp from "./admin/AdminApp";
+
+// 后台只在 /admin 需要：拆出独立 chunk，买家首屏不再下载后台代码
+const AdminApp = lazy(() => import("./admin/AdminApp"));
 
 /** 整页活动背景：campaign.posters.page_bg_key 生效时铺在内容背后，未配置则不渲染 */
 function PageBackdrop() {
@@ -63,6 +66,7 @@ function Frontend() {
       case "/me/addresses": return <AddressesPage />;
       case "/me/wishlist": return <WishlistPage />;
       case "/me/invoices": return <InvoicesPage />;
+      case "/me/realname": return <RealNamePage />;
       case "/me/support": return <SupportPage />;
       case "/me/vip": return <VipPage />;
       case "/category": return <CategoryPage />;
@@ -77,6 +81,7 @@ function Frontend() {
       case "/coupons/center": return <CouponCenterPage />;
       case "/wallet": return <WalletPage />;
       case "/coins": return <CoinsPage />;
+      case "/coins/records": return <CoinRecordsPage />;
       case "/coins/redemptions": return <CoinRedemptionsPage />;
       case "/installment": return <InstallmentPage />;
       case "/installment/my": return <InstallmentMyPage />;
@@ -124,7 +129,9 @@ export default function App() {
     return (
       <SiteProvider>
         <FaviconSync />
-        <AdminApp />
+        <Suspense fallback={null}>
+          <AdminApp />
+        </Suspense>
       </SiteProvider>
     );
   }

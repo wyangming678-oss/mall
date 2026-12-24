@@ -3,7 +3,7 @@ import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { ApiError, call, newIdem } from "../api";
 import { Link, navigate, RedirectTo, useQuery } from "../router";
 import { useSite } from "../site";
-import { formatBase, pickLocalized } from "../const";
+import { formatDisplay, pickLocalized } from "../const";
 import { CartLoading } from "../components/CartLoading";
 import { ProductCover } from "../components/ProductCard";
 import { AddressFields, addressDraftError, toDraft, oneLine, type AddressDraft } from "../components/AddressFields";
@@ -11,8 +11,9 @@ import { InstallmentProfileModal, type InstallmentProfile } from "../components/
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { intersectPeriods, previewSchedule } from "../installments";
+import { kycErrText } from "../kyc";
 import {
-  COUPON_REASON_TEXT, couponRuleText, fmtDate, money, rateText, shopErr, symbolOf, usableCurrencyCode, useLoader,
+  COUPON_REASON_TEXT, couponRuleText, fmtDate, rateText, shopErr, usableCurrencyCode, useLoader,
   type AddressRow, type CartItem, type CartResult, type CouponOption, type CouponQuote,
 } from "../trade";
 
@@ -59,17 +60,17 @@ function CouponPicker({ quote, loading, error, couponId, onChange }: {
             <span className="flex min-w-0 flex-1 flex-col gap-0.5">
               <span className="flex flex-wrap items-center gap-2">
                 <b className="truncate">{pickLocalized(o.name_i18n, o.name, lang) || t("coupon.withdrawn", "券已下架")}</b>
-                <span className="text-xs text-primary">{couponRuleText(o)}</span>
+                <span className="text-xs text-primary">{couponRuleText(o, formatDisplay)}</span>
                 {o.usable && o.coupon_id === bestId && <span className="rounded-md bg-accent px-2 py-0.5 text-[11px] text-accent-foreground">{t("checkout.coupon_best", "优惠最大")}</span>}
               </span>
               <span className="text-xs text-muted-foreground">
                 {o.usable
-                  ? tf("checkout.coupon_deduct", { amt: formatBase(o.deduction_amount_base), date: fmtDate(o.expire_at) }, "本单可减 {amt} · 有效期至 {date}")
+                  ? tf("checkout.coupon_deduct", { amt: formatDisplay(o.deduction_amount_base), date: fmtDate(o.expire_at) }, "本单可减 {amt} · 有效期至 {date}")
                   : t("status.coupon_reason." + (o.reason ?? ""), COUPON_REASON_TEXT[o.reason ?? ""] ?? t("checkout.coupon_unusable", "本单不可用"))}
                 {o.usable && (o.eligible_amount_base ?? 0) < (quote?.goods_amount_base ?? 0) && t("checkout.coupon_partial", " · 仅部分商品参与")}
               </span>
             </span>
-            {o.usable && <span className="shrink-0 font-medium text-primary">−{formatBase(o.deduction_amount_base)}</span>}
+            {o.usable && <span className="shrink-0 font-medium text-primary">−{formatDisplay(o.deduction_amount_base)}</span>}
           </label>
         ))}
       </div>
@@ -187,6 +188,8 @@ export function CheckoutPage() {
   const [remark, setRemark] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState("");
+  // 闸门②（文档U U14）：分期下单被实名闸挡住时给一条去认证页的引导，普通下单不会置为真
+  const [kycGate, setKycGate] = useState(false);
   const [couponId, setCouponId] = useState("");
   const [installmentN, setInstallmentN] = useState<number | null>(null);
   // 分期购买两道闸：① 个人信息弹窗 ② 购买须知确认页（确认后 step 才回到表单态提交）
@@ -210,8 +213,6 @@ export function CheckoutPage() {
   const vipActive = Boolean(vipQuote) && (quote?.vip_coupon_stack !== false || !chosen);
   const vipDiscountBase = vipActive ? (vipQuote?.discount_amount_base ?? 0) : 0;
   const actualBase = Math.max(0, goodsBase - vipDiscountBase - (chosen?.deduction_amount_base ?? 0));
-  const rate = currencies.find((c) => c.code === currency)?.rate_scaled ?? 1_000_000;
-  const symbol = symbolOf(currencies, currency);
   const orderOpen = config?.switches?.order_open !== false;
 
   // 文档N D4/D6：仅当开关开启且本单每件商品都可分期时，才给出期数选项（各商品可选期数交集）
@@ -265,6 +266,7 @@ export function CheckoutPage() {
     if (!pickedAddress) { setFormError(t("checkout.pick_address", "请先选择收货地址")); return; }
     setSubmitting(true);
     setFormError("");
+    setKycGate(false);
     try {
       const r = await call<{ order_id: string }>("order/create", {
         method: "POST", token: "user", idem: newIdem(),
@@ -293,6 +295,9 @@ export function CheckoutPage() {
         setConfirmStep(false);
         setProfileOpen(true);
         setFormError(t("installment.err_profile_required", "请先填写姓名、手机号、邮箱地址与详细住址"));
+      } else if (e instanceof ApiError && e.code === "kyc_required") {
+        setKycGate(true);
+        setFormError(kycErrText(e.code, t));
       } else setFormError(shopErr(e));
     } finally {
       setSubmitting(false);
@@ -322,9 +327,9 @@ export function CheckoutPage() {
 
         <section className="flex flex-col gap-1 border-t pt-3 text-sm">
           <div className="flex justify-between"><span>{t("installment.checkout_title", "分期支付")}</span><span className="font-medium">{tf("installment.period_n", { n: activeN }, "{n} 期")}</span></div>
-          <div className="flex justify-between"><span>{t("installment.deposit", "首付（第 1 期）")}</span><span className="font-medium text-primary">{formatBase(schedule.deposit_amount_base)}</span></div>
-          <div className="flex justify-between text-muted-foreground"><span>{tf("installment.tail_each", { n: schedule.n - 1 }, "尾款每期")}</span><span>{formatBase(schedule.tail_each_base)}</span></div>
-          <div className="flex justify-between font-bold"><span>{t("checkout.payable", "应付")}</span><span className="text-primary">{money(Math.round((actualBase * rate) / 1e6), symbol)}</span></div>
+          <div className="flex justify-between"><span>{t("installment.deposit", "首付（第 1 期）")}</span><span className="font-medium text-primary">{formatDisplay(schedule.deposit_amount_base)}</span></div>
+          <div className="flex justify-between text-muted-foreground"><span>{tf("installment.tail_each", { n: schedule.n - 1 }, "尾款每期")}</span><span>{formatDisplay(schedule.tail_each_base)}</span></div>
+          <div className="flex justify-between font-bold"><span>{t("checkout.payable", "应付")}</span><span className="text-primary">{formatDisplay(actualBase)}</span></div>
         </section>
 
         <section className="flex flex-col gap-1 border-t pt-3 text-sm">
@@ -355,6 +360,9 @@ export function CheckoutPage() {
         </section>
 
         {formError && <p className="text-sm text-destructive">{formError}</p>}
+        {kycGate && (
+          <Link to="/me/realname?from=installment" className="text-sm text-primary underline">{t("kyc.go_verify", "去做实名认证")}</Link>
+        )}
         {!orderOpen && <p className="text-sm text-destructive">{t("checkout.order_closed", "下单功能暂未开放，请联系客服。")}</p>}
         <div className="flex items-center gap-3">
           <Button onClick={() => void submit()} disabled={submitting || !orderOpen || !agreed || !lines.length}>
@@ -398,7 +406,7 @@ export function CheckoutPage() {
                 <span className="truncate font-medium">{itTitle}</span>
                 <span className="text-xs text-muted-foreground">{itSpec} · ×{it.quantity}</span>
               </span>
-              <span className="font-medium">{formatBase((it.sku?.price_base ?? 0) * it.quantity)}</span>
+              <span className="font-medium">{formatDisplay((it.sku?.price_base ?? 0) * it.quantity)}</span>
             </li>
             );
           })}
@@ -441,10 +449,10 @@ export function CheckoutPage() {
               </div>
               {schedule && (
                 <div className="flex flex-col gap-1 border-t pt-3 text-sm">
-                  <div className="flex justify-between"><span>{t("installment.deposit", "首付（第 1 期）")}</span><span className="font-medium text-primary">{formatBase(schedule.deposit_amount_base)}</span></div>
-                  <div className="flex justify-between text-muted-foreground"><span>{tf("installment.tail_each", { n: schedule.n - 1 }, "尾款每期")}</span><span>{formatBase(schedule.tail_each_base)}</span></div>
+                  <div className="flex justify-between"><span>{t("installment.deposit", "首付（第 1 期）")}</span><span className="font-medium text-primary">{formatDisplay(schedule.deposit_amount_base)}</span></div>
+                  <div className="flex justify-between text-muted-foreground"><span>{tf("installment.tail_each", { n: schedule.n - 1 }, "尾款每期")}</span><span>{formatDisplay(schedule.tail_each_base)}</span></div>
                   {schedule.last_amount_base !== schedule.tail_each_base && (
-                    <div className="flex justify-between text-muted-foreground"><span>{tf("installment.tail_last", { n: schedule.n }, "第 {n} 期（末期内含差额）")}</span><span>{formatBase(schedule.last_amount_base)}</span></div>
+                    <div className="flex justify-between text-muted-foreground"><span>{tf("installment.tail_last", { n: schedule.n }, "第 {n} 期（末期内含差额）")}</span><span>{formatDisplay(schedule.last_amount_base)}</span></div>
                   )}
                   <p className="text-xs text-muted-foreground">{t("installment.checkout_note", "首付到账即发货，尾款按月支付、0 利息；分期不影响本单已选优惠。")}</p>
                 </div>
@@ -471,14 +479,14 @@ export function CheckoutPage() {
           />
         </div>
         <div className="flex flex-col gap-1 border-t pt-3 text-sm">
-          <div className="flex justify-between"><span>{t("checkout.goods_amount", "商品金额")}</span><span>{formatBase(goodsBase)}</span></div>
+          <div className="flex justify-between"><span>{t("checkout.goods_amount", "商品金额")}</span><span>{formatDisplay(goodsBase)}</span></div>
           <div className="flex justify-between">
             <span className={vipActive ? "" : "text-muted-foreground"}>
               {t("checkout.vip_discount", "会员折扣")}{vipQuote ? tf("common.paren", { v: rateText(vipQuote.discount_rate) }, "（{v}）") : ""}
             </span>
             {vipQuote ? (
               <span className={vipActive ? "font-medium text-primary" : "text-muted-foreground"}>
-                {vipActive ? `−${formatBase(vipQuote.discount_amount_base)}` : t("checkout.vip_no_stack", "与优惠券不叠加")}
+                {vipActive ? `−${formatDisplay(vipQuote.discount_amount_base)}` : t("checkout.vip_no_stack", "与优惠券不叠加")}
               </span>
             ) : (
               <Link to="/me/vip" className="text-xs text-primary underline">{t("checkout.vip_open", "开通会员享折扣")}</Link>
@@ -487,14 +495,14 @@ export function CheckoutPage() {
           <div className="flex justify-between">
             <span className={chosen ? "" : "text-muted-foreground"}>{t("checkout.coupon", "优惠券")}</span>
             <span className={chosen ? "font-medium text-primary" : "text-muted-foreground"}>
-              {chosen ? `−${formatBase(chosen.deduction_amount_base)}` : (quote?.options.some((o) => o.usable) ? t("checkout.coupon_not_selected", "未选择") : t("checkout.coupon_no_usable", "无可用券"))}
+              {chosen ? `−${formatDisplay(chosen.deduction_amount_base)}` : (quote?.options.some((o) => o.usable) ? t("checkout.coupon_not_selected", "未选择") : t("checkout.coupon_no_usable", "无可用券"))}
             </span>
           </div>
-          <div className="flex justify-between text-muted-foreground"><span>{t("checkout.freight", "运费")}</span><span>{formatBase(0)}</span></div>
-          <div className="flex justify-between font-bold"><span>{t("checkout.payable", "应付")}</span><span className="text-primary">{money(Math.round((actualBase * rate) / 1e6), symbol)}</span></div>
+          <div className="flex justify-between text-muted-foreground"><span>{t("checkout.freight", "运费")}</span><span>{formatDisplay(0)}</span></div>
+          <div className="flex justify-between font-bold"><span>{t("checkout.payable", "应付")}</span><span className="text-primary">{formatDisplay(actualBase)}</span></div>
           {chosen && (
             <div className="text-xs text-muted-foreground">
-              {tf("checkout.basis_note", { name: pickLocalized(chosen.name_i18n, chosen.name, lang), amt: formatBase(actualBase) }, "已用「{name}」· 计价基准 {amt} · 汇率按下单时刻快照锁定")}
+              {tf("checkout.basis_note", { name: pickLocalized(chosen.name_i18n, chosen.name, lang), amt: formatDisplay(actualBase) }, "已用「{name}」· 计价基准 {amt} · 汇率按下单时刻快照锁定")}
             </div>
           )}
           {vipQuote && !vipActive && (

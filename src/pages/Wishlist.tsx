@@ -3,7 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 import { call, newIdem } from "../api";
 import { Link, RedirectTo } from "../router";
 import { useSite } from "../site";
-import { formatBase, pickLocalized } from "../const";
+import { formatDisplay, pickLocalized } from "../const";
 import { CartLoading } from "../components/CartLoading";
 import { ProductCover } from "../components/ProductCard";
 import { fmtDate, shopErr, type WishlistItem, type WishlistListResult } from "../trade";
@@ -94,7 +94,7 @@ export function WishlistPage() {
                   {!it.available && <span className="ml-2 border border-muted-foreground/40 px-1 text-[11px] text-muted-foreground">{t("status.cart.off", "已下架")}</span>}
                 </Link>
                 {itSub && <p className="truncate text-xs text-muted-foreground">{itSub}</p>}
-                <p className="text-sm font-bold text-primary">{it.min_price === null ? "—" : formatBase(it.min_price)}</p>
+                <p className="text-sm font-bold text-primary">{it.min_price === null ? "—" : formatDisplay(it.min_price)}</p>
                 <p className="text-xs text-muted-foreground">{tf("wish.added_on", { date: fmtDate(it.added_at) }, "收藏于 {date}")}</p>
               </div>
               <button

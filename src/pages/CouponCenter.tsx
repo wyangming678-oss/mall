@@ -3,7 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 import { call, newIdem } from "../api";
 import { Link, RedirectTo } from "../router";
 import { useSite } from "../site";
-import { formatBase, pickLocalized } from "../const";
+import { formatDisplay, pickLocalized } from "../const";
 import { CartLoading } from "../components/CartLoading";
 import { Button } from "@/components/ui/button";
 import {
@@ -25,8 +25,10 @@ function validText(tpl: CouponCenterItem, tf: TfFunc): string {
 }
 
 function claimState(tpl: CouponCenterItem, t: TFunc): { label: string; disabled: boolean } {
+  // 每账户每券一次：领到过（含已用/已过期）就直接标已领取，不再受 per_user_limit 影响
+  if (tpl.my_claimed) return { label: t("coupon.already_claimed", "已领取"), disabled: true };
   if (tpl.sold_out) return { label: t("coupon.sold_out", "已领完"), disabled: true };
-  if (tpl.my_held >= tpl.per_user_limit) return { label: t("status.coupon_reason.quota_reached", "已达领取上限"), disabled: true };
+  if (!tpl.can_claim) return { label: t("status.coupon_reason.quota_reached", "已达领取上限"), disabled: true };
   return { label: t("coupon.claim_now", "立即领取"), disabled: false };
 }
 
@@ -102,19 +104,19 @@ export function CouponCenterPage() {
               <li key={tpl.template_id} className="flex items-center gap-4 py-4">
                 <div className="flex w-24 shrink-0 flex-col items-center border-r border-dashed border-border/70 pr-4 text-center">
                   <span className="text-[11px] text-muted-foreground">{t("status.coupon_type." + tpl.coupon_type, COUPON_TYPE_TEXT[tpl.coupon_type])}</span>
-                  <span className="mt-0.5 text-xl font-bold tabular-nums text-primary">{formatBase(tpl.discount_amount_base)}</span>
+                  <span className="mt-0.5 text-xl font-bold tabular-nums text-primary">{formatDisplay(tpl.discount_amount_base)}</span>
                   {tpl.coupon_type === "threshold" && (
-                    <span className="text-[11px] text-muted-foreground">{tf("coupon.min_spend", { amt: formatBase(tpl.threshold_amount_base) }, "满 {amt}")}</span>
+                    <span className="text-[11px] text-muted-foreground">{tf("coupon.min_spend", { amt: formatDisplay(tpl.threshold_amount_base) }, "满 {amt}")}</span>
                   )}
                 </div>
                 <div className="flex min-w-0 flex-1 flex-col gap-1">
                   <span className="truncate text-sm font-bold">{pickLocalized(tpl.name_i18n, tpl.name, lang)}</span>
                   <p className="text-xs text-muted-foreground">
-                    {t("status.scope." + tpl.scope, COUPON_SCOPE_TEXT[tpl.scope])} · {tf("status.coupon_rule." + tpl.coupon_type, { a: formatBase(tpl.threshold_amount_base), b: formatBase(tpl.discount_amount_base) }, couponRuleText(tpl))} · {validText(tpl, tf)}
+                    {t("status.scope." + tpl.scope, COUPON_SCOPE_TEXT[tpl.scope])} · {tf("status.coupon_rule." + tpl.coupon_type, { a: formatDisplay(tpl.threshold_amount_base), b: formatDisplay(tpl.discount_amount_base) }, couponRuleText(tpl, formatDisplay))} · {validText(tpl, tf)}
                   </p>
                   <p className="text-xs text-muted-foreground">
                     {tpl.unlimited ? t("coupon.unlimited", "不限量发放") : tf("coupon.quota_left", { left: tpl.remaining_quota ?? 0, total: tpl.total_quota ?? 0 }, "剩余 {left} / 共 {total}")}
-                    {tpl.per_user_limit > 1 ? tf("coupon.per_user_multi", { n: tpl.per_user_limit, m: tpl.my_held }, " · 每人限领 {n} 张（已领 {m}）") : tpl.my_held ? t("coupon.per_user_one_taken", " · 每人限领 1 张（已领）") : t("coupon.per_user_one", " · 每人限领 1 张")}
+                    {tpl.my_claimed ? t("coupon.per_user_one_taken", " · 每账户限领 1 张（已领）") : t("coupon.per_user_one", " · 每账户限领 1 张")}
                   </p>
                 </div>
                 <Button

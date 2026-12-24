@@ -5,7 +5,7 @@ import { DEFAULT_DIAL, buildE164 } from "../../phone";
 import { DialPhoneInput } from "../../components/DialPhoneInput";
 import { LANGS } from "../../i18n";
 import { useAdmin } from "../AdminAuth";
-import { PageTitle, errText, isConfirmCancel, riskyPost, useBusy } from "../ui";
+import { PageTitle, VipTag, errText, isConfirmCancel, riskyPost, useBusy } from "../ui";
 import type { Paged, UserRow } from "../types";
 import UserDrawer from "./UserDrawer";
 import { Button } from "@/components/ui/button";
@@ -74,6 +74,7 @@ export default function UsersPage() {
             <TableRow>
               <TableHead>用户名</TableHead>
               <TableHead>昵称</TableHead>
+              <TableHead>身份</TableHead>
               <TableHead>邮箱</TableHead>
               <TableHead>余额(基准)</TableHead>
               <TableHead>币种</TableHead>
@@ -90,6 +91,7 @@ export default function UsersPage() {
               <TableRow key={u.id}>
                 <TableCell className="font-medium">{u.username}</TableCell>
                 <TableCell>{u.nickname}</TableCell>
+                <TableCell><VipTag expireAt={u.vip_expire_at} showDate /></TableCell>
                 <TableCell>{u.email ?? "—"}</TableCell>
                 <TableCell className="tabular-nums">{formatBase(u.balance)}</TableCell>
                 <TableCell>{u.currency_code}</TableCell>
@@ -107,7 +109,7 @@ export default function UsersPage() {
             ))}
             {!busy && items.length === 0 && (
               <TableRow>
-                <TableCell colSpan={canIp ? 11 : 9} className="py-8 text-center text-muted-foreground">
+                <TableCell colSpan={canIp ? 12 : 10} className="py-8 text-center text-muted-foreground">
                   {data ? "暂无用户" : "加载中…"}
                 </TableCell>
               </TableRow>

@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { call } from "../api";
 import { Link, RedirectTo } from "../router";
 import { useSite } from "../site";
-import { formatBase, pickLocalized } from "../const";
+import { formatDisplay, pickLocalized } from "../const";
 import { CartLoading } from "../components/CartLoading";
 import { SubHeader } from "../components/SubHeader";
 import { Badge } from "@/components/ui/badge";
@@ -30,9 +30,9 @@ function CouponCard({ coupon }: { coupon: CouponRow }) {
       <div className={"flex w-28 shrink-0 flex-col items-center justify-center border-r border-dashed px-2 py-4 text-center "
         + (usable ? "border-primary/50 bg-primary/10 text-primary" : "bg-muted text-muted-foreground")}>
         <span className="text-[11px]">{t("status.coupon_type." + coupon.coupon_type, COUPON_TYPE_TEXT[coupon.coupon_type])}</span>
-        <span className="mt-1 text-xl font-bold tabular-nums">{formatBase(coupon.discount_amount_base)}</span>
+        <span className="mt-1 text-xl font-bold tabular-nums">{formatDisplay(coupon.discount_amount_base)}</span>
         {coupon.coupon_type === "threshold" && (
-          <span className="text-[11px] opacity-80">{tf("coupon.min_spend", { amt: formatBase(coupon.threshold_amount_base) }, "满 {amt}")}</span>
+          <span className="text-[11px] opacity-80">{tf("coupon.min_spend", { amt: formatDisplay(coupon.threshold_amount_base) }, "满 {amt}")}</span>
         )}
       </div>
       <div className="flex min-w-0 flex-1 flex-col gap-1 p-4">
@@ -40,7 +40,7 @@ function CouponCard({ coupon }: { coupon: CouponRow }) {
           <span className="truncate text-sm font-bold">{pickLocalized(coupon.name_i18n, coupon.name, lang) || t("coupon.withdrawn", "券已下架")}</span>
           <Badge variant={BADGE[coupon.status] ?? "outline"}>{t("status.coupon." + coupon.status, COUPON_STATUS_TEXT[coupon.status] ?? coupon.status)}</Badge>
         </div>
-        <p className="text-xs text-muted-foreground">{t("status.scope." + coupon.scope, COUPON_SCOPE_TEXT[coupon.scope])} · {tf("status.coupon_rule." + coupon.coupon_type, { a: formatBase(coupon.threshold_amount_base), b: formatBase(coupon.discount_amount_base) }, couponRuleText(coupon))}</p>
+        <p className="text-xs text-muted-foreground">{t("status.scope." + coupon.scope, COUPON_SCOPE_TEXT[coupon.scope])} · {tf("status.coupon_rule." + coupon.coupon_type, { a: formatDisplay(coupon.threshold_amount_base), b: formatDisplay(coupon.discount_amount_base) }, couponRuleText(coupon, formatDisplay))}</p>
         <p className="text-xs text-muted-foreground">{tf("coupon.valid_until", { date: fmtDate(coupon.expire_at) }, "有效期至 {date}")}</p>
         <div className="mt-1 flex items-center gap-3 text-sm">
           {usable && <Link to="/cart" className="font-medium text-primary underline">{t("coupon.use_in_cart", "去购物车使用")}</Link>}

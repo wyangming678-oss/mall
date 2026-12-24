@@ -94,7 +94,8 @@ function NoteI18nFields(props: {
     </div>
   );
 }
-interface DraftModuleItem { title: string; image_key: string | null; link: string; enabled: boolean }
+/** t_en/ja/ko/es = 条目标题译名；留空由购物端按语言回落中文原词 */
+interface DraftModuleItem { title: string; t_en: string; t_ja: string; t_ko: string; t_es: string; image_key: string | null; link: string; enabled: boolean }
 /** title_en/ja/ko/es = 楼层标题译名；留空则前台按语言回落内置词表（见 Home.tsx 的 moduleTitle） */
 interface DraftModule { module: string; enabled: boolean; sort: number; title: string; title_en: string; title_ja: string; title_ko: string; title_es: string; items: DraftModuleItem[] }
 
@@ -149,6 +150,16 @@ function floorI18n(m: Pick<DraftModule, "title_en" | "title_ja" | "title_ko" | "
   return Object.keys(out).length ? out : null;
 }
 
+/** 条目标题译名 → title_i18n；全空回 null，避免把空白存成对象 */
+function itemI18n(it: Pick<DraftModuleItem, "t_en" | "t_ja" | "t_ko" | "t_es">) {
+  const out: Record<string, string> = {};
+  if (it.t_en.trim()) out.en = it.t_en.trim();
+  if (it.t_ja.trim()) out.ja = it.t_ja.trim();
+  if (it.t_ko.trim()) out.ko = it.t_ko.trim();
+  if (it.t_es.trim()) out.es = it.t_es.trim();
+  return Object.keys(out).length ? out : null;
+}
+
 function toHomeModulesPayload(mods: DraftModule[]) {
   return mods.map((m, i) => ({
     module: m.module,
@@ -156,7 +167,7 @@ function toHomeModulesPayload(mods: DraftModule[]) {
     sort: i,
     title: m.title.trim() || null,
     title_i18n: floorI18n(m),
-    items: m.items.map((it) => ({ title: it.title.trim() || null, image_key: it.image_key, link: it.link.trim() || null, enabled: it.enabled !== false })),
+    items: m.items.map((it) => ({ title: it.title.trim() || null, title_i18n: itemI18n(it), image_key: it.image_key, link: it.link.trim() || null, enabled: it.enabled !== false })),
   }));
 }
 
@@ -172,7 +183,7 @@ function localOf(iso: string | null): string {
 }
 
 /** 固定楼层词表 → 可编辑草稿：按 MODULE_META 顺序补齐缺失模块，defOn 决定未配置项的默认开关 */
-function modsFrom(src: { module: string; enabled: boolean; sort: number; title: string | null; title_i18n?: Record<string, string> | null; items?: { title: string | null; image_key: string | null; link: string | null; enabled: boolean }[] }[] | undefined, defOn: (i: number) => boolean): DraftModule[] {
+function modsFrom(src: { module: string; enabled: boolean; sort: number; title: string | null; title_i18n?: Record<string, string> | null; items?: { title: string | null; title_i18n?: Record<string, string> | null; image_key: string | null; link: string | null; enabled: boolean }[] }[] | undefined, defOn: (i: number) => boolean): DraftModule[] {
   return MODULE_META.map((meta, i) => {
     const found = (src ?? []).find((m) => m.module === meta.module);
     return {
@@ -184,7 +195,16 @@ function modsFrom(src: { module: string; enabled: boolean; sort: number; title: 
       title_ja: found?.title_i18n?.ja ?? "",
       title_ko: found?.title_i18n?.ko ?? "",
       title_es: found?.title_i18n?.es ?? "",
-      items: (found?.items ?? []).map((it) => ({ title: it.title ?? "", image_key: it.image_key ?? null, link: it.link ?? "", enabled: it.enabled !== false })),
+      items: (found?.items ?? []).map((it) => ({
+        title: it.title ?? "",
+        t_en: it.title_i18n?.en ?? "",
+        t_ja: it.title_i18n?.ja ?? "",
+        t_ko: it.title_i18n?.ko ?? "",
+        t_es: it.title_i18n?.es ?? "",
+        image_key: it.image_key ?? null,
+        link: it.link ?? "",
+        enabled: it.enabled !== false,
+      })),
     };
   }).sort((a, b) => a.sort - b.sort);
 }
@@ -237,7 +257,16 @@ function presetToDraft(p: ThemePreset): DraftPreset {
     home: (p.home_modules ?? []).map((m, i) => ({
       module: m.module, enabled: m.enabled, sort: m.sort ?? i, title: m.title ?? "",
       title_en: m.title_i18n?.en ?? "", title_ja: m.title_i18n?.ja ?? "", title_ko: m.title_i18n?.ko ?? "", title_es: m.title_i18n?.es ?? "",
-      items: (m.items ?? []).map((it) => ({ title: it.title ?? "", image_key: it.image_key, link: it.link ?? "", enabled: it.enabled !== false })),
+      items: (m.items ?? []).map((it) => ({
+        title: it.title ?? "",
+        t_en: it.title_i18n?.en ?? "",
+        t_ja: it.title_i18n?.ja ?? "",
+        t_ko: it.title_i18n?.ko ?? "",
+        t_es: it.title_i18n?.es ?? "",
+        image_key: it.image_key,
+        link: it.link ?? "",
+        enabled: it.enabled !== false,
+      })),
     })),
     hero_bg_key: p.hero_bg_key ?? null, page_bg_key: p.page_bg_key ?? null,
     splash: posterOf(p.splash_poster), popup: posterOf(p.daily_popup),
@@ -384,37 +413,46 @@ function ModuleItemRow({ item, disabled, onChange, onRemove, onError }: {
   const [busy, run] = useBusy();
   const url = useAssetUrl(item.image_key);
   return (
-    <div className="flex flex-wrap items-center gap-2 text-sm">
-      <span className={`grid size-10 shrink-0 place-items-center overflow-hidden rounded-lg border bg-muted ${url ? "" : "text-[10px] text-muted-foreground"}`}>
-        {url ? <img src={url} alt="" className="size-full object-cover" /> : "方图"}
-      </span>
-      <label className={`flex cursor-pointer items-center gap-1 text-primary underline ${busy || disabled ? "pointer-events-none opacity-60" : ""}`}>
-        {item.image_key ? "换图" : "上传图片"}
-        <input
-          type="file"
-          accept="image/png,image/jpeg,image/webp"
-          className="hidden"
-          onChange={(e) => {
-            const file = e.target.files?.[0];
-            if (!file) return;
-            void run(async () => {
-              try {
-                onChange({ ...item, image_key: await uploadImage(file, "brand") });
-              } catch (err) {
-                onError(errText(err));
-              }
-            });
-          }}
-        />
-      </label>
-      <Input value={item.title} placeholder="标题（可空）" maxLength={60} onChange={(e) => onChange({ ...item, title: e.target.value })} className="w-44" />
-      <Input value={item.link} placeholder="/category 或 /product?id=…" maxLength={200} onChange={(e) => onChange({ ...item, link: e.target.value })} className="w-56" />
-      <label className="flex items-center gap-1" title="关闭后该条海报不在前台渲染（海报位整体不显示）">
-        显示
-        <Switch checked={item.enabled} onCheckedChange={(v) => onChange({ ...item, enabled: v })} />
-      </label>
-      <Button size="sm" variant="outline" disabled={disabled} onClick={onRemove}>删除</Button>
-      {busy && <span className="text-xs text-muted-foreground">上传中…</span>}
+    <div className="flex flex-col gap-1.5">
+      <div className="flex flex-wrap items-center gap-2 text-sm">
+        <span className={`grid size-10 shrink-0 place-items-center overflow-hidden rounded-lg border bg-muted ${url ? "" : "text-[10px] text-muted-foreground"}`}>
+          {url ? <img src={url} alt="" className="size-full object-cover" /> : "方图"}
+        </span>
+        <label className={`flex cursor-pointer items-center gap-1 text-primary underline ${busy || disabled ? "pointer-events-none opacity-60" : ""}`}>
+          {item.image_key ? "换图" : "上传图片"}
+          <input
+            type="file"
+            accept="image/png,image/jpeg,image/webp"
+            className="hidden"
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              if (!file) return;
+              void run(async () => {
+                try {
+                  onChange({ ...item, image_key: await uploadImage(file, "brand") });
+                } catch (err) {
+                  onError(errText(err));
+                }
+              });
+            }}
+          />
+        </label>
+        <Input value={item.title} placeholder="标题（可空）" maxLength={60} onChange={(e) => onChange({ ...item, title: e.target.value })} className="w-44" />
+        <Input value={item.link} placeholder="/category 或 /product?id=…" maxLength={200} onChange={(e) => onChange({ ...item, link: e.target.value })} className="w-56" />
+        <label className="flex items-center gap-1" title="关闭后该条海报不在前台渲染（海报位整体不显示）">
+          显示
+          <Switch checked={item.enabled} onCheckedChange={(v) => onChange({ ...item, enabled: v })} />
+        </label>
+        <Button size="sm" variant="outline" disabled={disabled} onClick={onRemove}>删除</Button>
+        {busy && <span className="text-xs text-muted-foreground">上传中…</span>}
+      </div>
+      <div className="flex flex-wrap items-center gap-2 text-xs">
+        <span className="shrink-0 text-muted-foreground">标题译名</span>
+        <Input aria-label="英文条目标题" value={item.t_en} placeholder="English" maxLength={60} onChange={(e) => onChange({ ...item, t_en: e.target.value })} className="w-36" />
+        <Input aria-label="日文条目标题" value={item.t_ja} placeholder="日本語" maxLength={60} onChange={(e) => onChange({ ...item, t_ja: e.target.value })} className="w-32" />
+        <Input aria-label="韩文条目标题" value={item.t_ko} placeholder="한국어" maxLength={60} onChange={(e) => onChange({ ...item, t_ko: e.target.value })} className="w-32" />
+        <Input aria-label="西语条目标题" value={item.t_es} placeholder="Español" maxLength={60} onChange={(e) => onChange({ ...item, t_es: e.target.value })} className="w-32" />
+      </div>
     </div>
   );
 }
@@ -468,7 +506,7 @@ function ModulesEditor({ mods, onChange, busy, onError }: {
                   ))}
                   {m.items.length < 20 && (
                     <div>
-                      <Button size="sm" variant="outline" onClick={() => patchMod(i, { ...m, items: [...m.items, { title: "", image_key: null, link: "", enabled: true }] })}>添加一项</Button>
+                      <Button size="sm" variant="outline" onClick={() => patchMod(i, { ...m, items: [...m.items, { title: "", t_en: "", t_ja: "", t_ko: "", t_es: "", image_key: null, link: "", enabled: true }] })}>添加一项</Button>
                     </div>
                   )}
                 </div>
@@ -489,9 +527,11 @@ export default function DecorPage() {
   const [notice, setNotice] = useState("");
   const [brand, setBrand] = useState<DraftBrand>({ site_name: "", logo_key: null, favicon_key: null, hero_bg_key: null });
   const [theme, setTheme] = useState<DraftTheme>({ primary: "#2ECC71", secondary: "#16A085", background: "#F6FAF7", text: "#1F2937", radius: "sm", font: "sans" });
-  const [switches, setSwitches] = useState({ register_open: true, order_open: true, maintenance: false, vip_coupon_stack: true, invite_reward_trigger: "register" as "register" | "first_order", coins: false, installment: false });
+  const [switches, setSwitches] = useState({ register_open: true, order_open: true, maintenance: false, vip_coupon_stack: true, invite_reward_trigger: "register" as "register" | "first_order", coins: false, installment: false, home_announce: false, kyc: false, distribution: false });
   // 余额提现门槛（site_config.withdraw，分/本位币）：草稿按「元」录入，保存时转分整键下发（缺字段会被后端默认补，务必发全）
   const [wd, setWd] = useState({ enabled: false, minYuan: "1", maxYuan: "9999999999", daily: "1" });
+  // 实名认证参数（site_config.kyc）：整键下发，缺字段由后端默认补
+  const [ky, setKy] = useState({ limit: "5", retain: "7" });
   const [defaultLang, setDefaultLang] = useState("zh");
   const [nav, setNav] = useState<DraftNav[]>([]);
   const [payTimeout, setPayTimeout] = useState(48);
@@ -602,12 +642,21 @@ export default function DecorPage() {
       invite_reward_trigger: config.switches.invite_reward_trigger === "first_order" ? "first_order" : "register",
       coins: config.switches.coins === true,
       installment: (config.switches as { installment?: boolean }).installment === true,
+      home_announce: (config.switches as { home_announce?: boolean }).home_announce === true,
+      // 必须显式带上：保存开关是整键替换，漏一个键就等于把它清回 false
+      kyc: (config.switches as { kyc?: boolean }).kyc === true,
+      // 分销的开关只在「用户 → 分销返佣」页改，这里原样带发，避免装修保存把它清掉
+      distribution: config.switches.distribution === true,
     });
     setWd({
       enabled: config.withdraw?.enabled === true,
       minYuan: String((config.withdraw?.min_amount_base ?? 1) / 100),
       maxYuan: String((config.withdraw?.max_amount_base ?? 999999999999) / 100),
       daily: String(config.withdraw?.daily_limit ?? 1),
+    });
+    setKy({
+      limit: String(config.kyc?.submit_limit ?? 5),
+      retain: String(config.kyc?.reject_retain_days ?? 7),
     });
     setDefaultLang(config.default_lang ?? "zh");
     setNav(config.nav.map((k) => ({ label: k.label, label_en: k.label_i18n?.en ?? "", label_ja: k.label_i18n?.ja ?? "", label_ko: k.label_i18n?.ko ?? "", label_es: k.label_i18n?.es ?? "", target: k.target, visible: k.visible })));
@@ -1061,11 +1110,25 @@ export default function DecorPage() {
             开启后，前台才会出现「金币中心」入口（签到攒币、兑换专区）；关闭时隐藏入口，已发放的金币余额与兑换记录保留不动。规则与目录在「营销 · 金币商城」里配置。
           </p>
           <label className="flex items-center gap-3 text-sm">
+            首页滚动公告栏
+            <Switch checked={switches.home_announce} onCheckedChange={(v) => setSwitches({ ...switches, home_announce: v })} />
+          </label>
+          <p className="text-xs text-muted-foreground">
+            默认关闭，首页不占首屏位置。有活动或需要通知买家时再打开；公告内容仍在「首页模块 · 公告」和公告管理里配置。
+          </p>
+          <label className="flex items-center gap-3 text-sm">
             分期付款专区
             <Switch checked={switches.installment} onCheckedChange={(v) => setSwitches({ ...switches, installment: v })} />
           </label>
           <p className="text-xs text-muted-foreground">
             开启后，前台才会出现「分期专区」入口、海报入口，结算页才会让买家选期（首付 30% 到账即发货、尾款按月 0 息）；关闭时隐藏专区与选期，已在途的分期订单仍可正常逐期支付。单个商品是否可分期在「商品」里勾选。
+          </p>
+          <label className="flex items-center gap-3 text-sm">
+            实名认证
+            <Switch checked={switches.kyc} onCheckedChange={(v) => setSwitches({ ...switches, kyc: v })} />
+          </label>
+          <p className="text-xs text-muted-foreground">
+            开启后，买家申请提现、下单选分期时都必须先通过实名认证（提交证件照，你在「交易 · 实名认证」里人工审核）。注册与普通购物不受影响；关闭即刻松开这两道闸门，已提交的资料与审核记录保留不动。审核通过时证件原图自动删除。
           </p>
           <div className="flex flex-wrap items-center gap-4 border-t pt-3">
             <label className="flex items-center gap-2 text-sm">
@@ -1124,6 +1187,30 @@ export default function DecorPage() {
           </div>
           <p className="text-xs text-muted-foreground">
             每日次数按滚动 24 小时计（同一用户当日已有提现单则拒绝新申请）；同人同时仅允许一笔待审核。金额按本位币记账，线下实际付哪种币由客服约定。
+          </p>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader><CardTitle>实名认证参数</CardTitle></CardHeader>
+        <CardContent className="flex flex-col gap-3">
+          <div className="flex flex-wrap items-end gap-3">
+            <span className="flex flex-col gap-1">
+              <Label htmlFor="ky-limit">同一用户最多提交几次</Label>
+              <Input id="ky-limit" className="w-24" inputMode="numeric" value={ky.limit} onChange={(e) => setKy({ ...ky, limit: e.target.value })} placeholder="5" />
+            </span>
+            <span className="flex flex-col gap-1">
+              <Label htmlFor="ky-retain">驳回件证件图保留（天）</Label>
+              <Input id="ky-retain" className="w-24" inputMode="numeric" value={ky.retain} onChange={(e) => setKy({ ...ky, retain: e.target.value })} placeholder="7" />
+            </span>
+            <Button disabled={busy} onClick={() => {
+              const limit = Math.min(20, Math.max(1, Number(ky.limit) || 5));
+              const retain = Math.min(90, Math.max(1, Number(ky.retain) || 7));
+              void save("实名认证参数", "kyc", { submit_limit: limit, reject_retain_days: retain }, "site.decorate");
+            }}>保存实名参数</Button>
+          </div>
+          <p className="text-xs text-muted-foreground">
+            提交次数含被驳回的历史，达到上限后只能联系客服；审核通过的当刻证件原图即删除，本项只影响被驳回的件保留几天。总开关在「功能开关」里。
           </p>
         </CardContent>
       </Card>

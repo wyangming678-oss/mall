@@ -5,9 +5,11 @@ import { text } from "../i18n";
 import { dataText } from "../data-text";
 import { Link, RedirectTo } from "../router";
 import { useSite } from "../site";
-import { baseUnit, formatBase } from "../const";
+import { formatBase } from "../const";
 import { CartLoading } from "../components/CartLoading";
 import { ProofUploadForm, QrTicketCard, type QrTicket } from "../components/PayFlow";
+import { ProductCard } from "../components/ProductCard";
+import { useCatalogProducts } from "../catalog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -64,6 +66,8 @@ export function WalletPage() {
   const [wdValues, setWdValues] = useState<Record<string, string>>({});
   const [wdBusy, setWdBusy] = useState(false);
   const [wdError, setWdError] = useState("");
+  // 闸门①（文档U U14）：后端回 kyc_required 时给一条去认证页的引导，其余报错不出这条
+  const [wdKycGate, setWdKycGate] = useState(false);
   const [wdNotice, setWdNotice] = useState("");
 
   const load = useCallback(async (offset: number, append: boolean) => {
@@ -100,6 +104,8 @@ export function WalletPage() {
   }, []);
   useEffect(() => { void loadWithdraws(0, false); }, [loadWithdraws]);
 
+  const reco = useCatalogProducts({ limit: 12 });
+
   if (!ready) return <div className="grid place-items-center py-16"><CartLoading label={t("wallet.loading", "正在加载钱包…")} /></div>;
   if (!user) return <RedirectTo to="/login" />;
 
@@ -108,6 +114,8 @@ export function WalletPage() {
   const symbol = symbolOf(currencies, currencyCode);
   const rate = currencies.find((c) => c.code === currencyCode)?.rate_scaled ?? 1_000_000;
   const shown = (base: number) => money(Math.round((base * rate) / 1e6), symbol);
+  // 买家在展示币种下输入金额，落库前换回记账本位币分（与后端 amount_base 口径一致）
+  const toBaseCents = (displayCents: number) => Math.max(0, Math.round((displayCents * 1e6) / rate));
   const channels = manualChannels(config?.pay_channels);
   // 选中项失效（未选/渠道被删）时回落到首个可用渠道，select 与提交都用这个生效值
   const chosenMethod = channels.some((c) => c.method === method) ? method : (channels[0]?.method ?? "");
@@ -120,13 +128,14 @@ export function WalletPage() {
 
   async function recharge() {
     const cents = yuanToCents(amountYuan);
-    if (!cents || cents < 100) { setActionError(tf("wallet.min_amount", { unit: baseUnit() }, "充值金额最少 {unit}1")); return; }
+    const baseCents = cents ? toBaseCents(cents) : 0;
+    if (!cents || baseCents < 100) { setActionError(tf("wallet.min_amount", { unit: symbol }, "充值金额最少 {unit}1")); return; }
     setBusy(true);
     setActionError("");
     try {
       const r = await call<QrTicket>("wallet/recharge", {
         method: "POST", token: "user", idem: newIdem(),
-        body: { method: chosenMethod, amount_base: cents, chain_index: coinIdx },
+        body: { method: chosenMethod, amount_base: baseCents, chain_index: coinIdx },
       });
       setTicket(r);
       setAmountYuan("");
@@ -139,15 +148,20 @@ export function WalletPage() {
   }
 
   // 后端提现业务码有对位译文就按当前语言出，未收录的码仍回落后端原文
-  const wdFail = (e: unknown) => setWdError(e instanceof ApiError ? wdErrText(e.code, t) || shopErr(e) : shopErr(e));
+  const wdFail = (e: unknown) => {
+    setWdKycGate(e instanceof ApiError && e.code === "kyc_required");
+    setWdError(e instanceof ApiError ? wdErrText(e.code, t) || shopErr(e) : shopErr(e));
+  };
 
   async function withdraw() {
+    setWdKycGate(false);
     const cents = yuanToCents(wdAmountYuan);
+    const baseCents = cents ? toBaseCents(cents) : 0;
     if (!wdCfg) return;
     // 空金额不静默返回：真人只看到「点了没反应」，与低于最低额同一条提示
-    if (!cents || cents < wdCfg.min_amount_base) { setWdError(tf("withdraw.min_amount", { amt: shown(wdCfg.min_amount_base) }, "提现金额最少 {amt}")); return; }
-    if (wdCfg.max_amount_base < AMT_UNLIMITED && cents > wdCfg.max_amount_base) { setWdError(tf("withdraw.max_amount", { amt: shown(wdCfg.max_amount_base) }, "单笔提现最多 {amt}")); return; }
-    if (cents > withdrawable) { setWdError(tf("withdraw.over_balance", { amt: shown(withdrawable) }, "提现金额不能超过可提现余额 {amt}")); return; }
+    if (!cents || baseCents < wdCfg.min_amount_base) { setWdError(tf("withdraw.min_amount", { amt: shown(wdCfg.min_amount_base) }, "提现金额最少 {amt}")); return; }
+    if (wdCfg.max_amount_base < AMT_UNLIMITED && baseCents > wdCfg.max_amount_base) { setWdError(tf("withdraw.max_amount", { amt: shown(wdCfg.max_amount_base) }, "单笔提现最多 {amt}")); return; }
+    if (baseCents > withdrawable) { setWdError(tf("withdraw.over_balance", { amt: shown(withdrawable) }, "提现金额不能超过可提现余额 {amt}")); return; }
     const issue = payoutIssue(wdChosen, wdValues, t, tf);
     if (issue) { setWdError(issue); return; }
     setWdBusy(true);
@@ -156,7 +170,7 @@ export function WalletPage() {
     try {
       await call("wallet/withdraw/apply", {
         method: "POST", token: "user", idem: newIdem(),
-        body: { amount_base: cents, method: wdChosen.code, payout: pickPayout(wdChosen, wdValues) },
+        body: { amount_base: baseCents, method: wdChosen.code, payout: pickPayout(wdChosen, wdValues) },
       });
       setWdAmountYuan("");
       setWdValues({});
@@ -172,6 +186,7 @@ export function WalletPage() {
   async function cancelWithdraw(id: string) {
     setWdBusy(true);
     setWdError("");
+    setWdKycGate(false);
     try {
       await call("wallet/withdraw/cancel", { method: "POST", token: "user", idem: newIdem(), body: { id } });
       setWdNotice(t("withdraw.cancel_ok", "提现已撤销，金额已退回余额"));
@@ -195,7 +210,7 @@ export function WalletPage() {
 
       <section className="flex flex-col gap-1 rounded-2xl brand-gradient p-5 text-white shadow-md shadow-primary/40">
         <span className="text-xs opacity-90">{tf("wallet.balance", { code: currencyCode }, "账户余额（{code}）")}</span>
-        <span className="text-3xl font-bold">{overview ? shown(overview.balance) : formatBase(user.balance)}</span>
+        <span className="text-3xl font-bold">{overview ? shown(overview.balance) : shown(user.balance)}</span>
         <span className="text-xs opacity-80">{tf("wallet.basis_recharge_note", { amt: formatBase(user.balance) }, "计价基准 {amt} · 充值需扫码转账并由后台确认到账")}</span>
       </section>
 
@@ -210,7 +225,7 @@ export function WalletPage() {
         <p className="text-sm font-medium">{t("wallet.recharge_title", "余额充值")}</p>
         <div className="flex flex-wrap items-end gap-3">
           <span className="flex flex-col gap-1">
-            <Label htmlFor="wa-amount">{tf("wallet.amount_label", { unit: baseUnit() }, "金额（{unit}）")}</Label>
+            <Label htmlFor="wa-amount">{tf("wallet.amount_label", { unit: symbol }, "金额（{unit}）")}</Label>
             <Input id="wa-amount" className="w-28" value={amountYuan} onChange={(e) => setAmountYuan(e.target.value)} placeholder="100" disabled={busy} />
           </span>
           <span className="flex flex-col gap-1">
@@ -244,7 +259,7 @@ export function WalletPage() {
           <p className="text-xs text-muted-foreground">{tf("withdraw.available", { amt: shown(withdrawable) }, "可提现余额 {amt}")}</p>
           <div className="flex flex-wrap items-end gap-3">
             <span className="flex flex-col gap-1">
-              <Label htmlFor="wd-amount">{tf("withdraw.amount_label", { unit: baseUnit() }, "提现金额（{unit}）")}</Label>
+              <Label htmlFor="wd-amount">{tf("withdraw.amount_label", { unit: symbol }, "提现金额（{unit}）")}</Label>
               <Input id="wd-amount" className="w-28" value={wdAmountYuan} onChange={(e) => setWdAmountYuan(e.target.value)} placeholder="100" disabled={wdBusy} />
             </span>
             <span className="flex flex-col gap-1">
@@ -291,6 +306,9 @@ export function WalletPage() {
             </Button>
           </div>
           {wdError && <p className="text-sm text-destructive">{wdError}</p>}
+          {wdKycGate && (
+            <Link to="/me/realname?from=withdraw" className="text-sm text-primary underline">{t("kyc.go_verify", "去做实名认证")}</Link>
+          )}
           {wdNotice && <p className="text-sm text-primary">{wdNotice}</p>}
         </section>
       )}
@@ -379,6 +397,19 @@ export function WalletPage() {
           </Button>
         )}
       </section>
+
+      {!!reco.items.length && (
+        <section className="flex flex-col gap-2 rounded-2xl border bg-card p-4">
+          <div className="flex items-center justify-between">
+            <p className="text-sm font-medium">{t("wallet.reco_title", "为你推荐")}</p>
+            <Link to="/category" className="text-xs text-primary underline">{t("common.more", "更多")}</Link>
+          </div>
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+            {reco.items.slice(0, 12).map((p) => <ProductCard key={p.id} item={p} />)}
+          </div>
+          {reco.loading && !reco.loaded && <CartLoading label={t("common.loading", "加载中…")} />}
+        </section>
+      )}
     </div>
   );
 }

@@ -26,6 +26,10 @@ export const MSG_TYPES = [
   "withdraw_rejected", // 文档O：提现驳回/自助撤销，余额已退回
   "installment_started", // 文档N D1：分期首付确认，订单生效进入 INSTALLMENT_ACTIVE
   "installment_settled", // 文档N：分期逐期缴清或提前结清，status_payment 翻 PAID
+  "kyc_approved", // 文档U：实名认证审核通过（证件原图已删）
+  "kyc_rejected", // 文档U：实名认证驳回（含原因，可重新提交）
+  "distribution_paid", // 文档V：下级订单完结，返佣进余额
+  "distribution_clawback", // 文档V：该单退款，返佣按比例扣回
 ];
 
 const COLS = "id,msg_type,title,content,ref_type,ref_id,read_at,created_at";

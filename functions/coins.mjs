@@ -1,15 +1,15 @@
 // 金币兑换商城（文档F V1.0；决策 D-1..D-8 全按推荐落地）——本地实现，D9 未应用云端
 // 金币=完全独立激励货币：不接 wallet/算价/退款链，不可充值提现转账抵现。
 // 账本原子序镜像文档B §3.4 / wallet.changeBalance，仅换表（coin_accounts CAS + coin_txns append-only）。
-// 消耗走独立兑换小状态机（coin_redemptions），实物也不并入 orders；返币后置到 order→COMPLETED（免撤币）。
+// 消耗走独立兑换小状态机（coin_redemptions），实物也不并入 orders；返币后置到 order→COMPLETED，退款按比例回收（clawbackOrderCoins）。
 import { AppError, isUniqueViolation } from "./errors.mjs";
 import { adminGuard, writeAudit } from "./permissions.mjs";
 import { signedUrlForKey } from "./files.mjs";
 import { grantCoupon, couponTemplateOf } from "./coupons.mjs";
-import { grantVipForCoin, vipPlanRowById } from "./vip.mjs";
+import { grantVipForCoin, vipPlanRowById, activeVip } from "./vip.mjs";
 import { loadAddressSnapshot } from "./address.mjs";
 import { emit } from "./notify.mjs";
-import { getMergedConfig, saveConfigKeys, validateCoinRules } from "./config.mjs";
+import { getMergedConfig, saveConfigKeys, validateCoinRules, withCoinRuleDefaults } from "./config.mjs";
 import { nowIso, pageParams, pageResult, vEnum, vInt, vStr, vUuid, countRows } from "./validate.mjs";
 
 export const COIN_TXN_TYPES = [
@@ -61,7 +61,18 @@ async function assertCoinsEnabled(supabase) {
 
 async function coinRules(supabase) {
   const { config } = await getMergedConfig(supabase);
-  return config.coin_rules;
+  return withCoinRuleDefaults(config.coin_rules);
+}
+
+// 会员身份判定：金币发放的三处会员规则都以 user_vips 当前有效行为准（含到期惰性降级）。
+// 读失败一律按「非会员」处理——宁可不发加成，也不能因为权益查询失败而打挂订单完成链。
+async function isMember(supabase, userId) {
+  if (!userId) return false;
+  try {
+    return Boolean(await activeVip(supabase, userId));
+  } catch {
+    return false;
+  }
 }
 
 async function accountRow(supabase, userId) {
@@ -227,7 +238,10 @@ function redeemability(item, balance, redeemedCount) {
 export async function coinOverview(supabase, principal, query) {
   await assertCoinsEnabled(supabase);
   const { offset, limit } = pageParams(query);
-  const [account, rules] = await Promise.all([loadOrCreateAccount(supabase, principal.id), coinRules(supabase)]);
+  const [account, rules, member] = await Promise.all([
+    loadOrCreateAccount(supabase, principal.id), coinRules(supabase), isMember(supabase, principal.id),
+  ]);
+  const scaleBp = member && rules.checkin.member.enabled ? num(rules.checkin.member.multiplier_bp) : 10000;
   const today = utcDateStr();
   const { data: todayRow } = await supabase.from("coin_checkins").select("streak_days,reward_amount")
     .eq("user_id", principal.id).eq("checkin_date", today).maybeSingle();
@@ -244,10 +258,16 @@ export async function coinOverview(supabase, principal, query) {
     streak_days: todayRow ? num(todayRow.streak_days) : (lastRow ? num(lastRow.streak_days) : 0),
     today_reward_base: todayRow ? num(todayRow.reward_amount) : 0,
     rules: {
-      checkin_base: num(rules.checkin.base),
+      checkin_base: Math.round((num(rules.checkin.base) * scaleBp) / 10000),
       bonus_schedule: rules.checkin.bonus_schedule,
       order_reward_enabled: rules.order_reward.enabled,
       order_reward_rate_bp: rules.order_reward.rate_bp,
+      // 会员口径：买家看到的是"我这一档"的费率，不是站点默认费率
+      is_member: member,
+      member_checkin_multiplier_bp: member && rules.checkin.member.enabled ? num(rules.checkin.member.multiplier_bp) : 10000,
+      // 与上一行同口径：档位开没开只决定"有没有会员价"，"我能不能享受"要看是不是会员。
+      member_order_reward_rate_bp: member && rules.order_reward.member.enabled
+        ? num(rules.order_reward.member.rate_bp) : rules.order_reward.rate_bp,
     },
     ...pageResult((data ?? []).map(shapeTxn), offset, limit),
   };
@@ -278,8 +298,15 @@ export async function coinCheckin(supabase, principal) {
   const nowMs = Date.now();
   const today = utcDateStr(nowMs);
   const streak = await nextStreak(supabase, principal.id, nowMs);
-  const baseAmt = num(rules.checkin.base);
-  const bonus = bonusOf(rules.checkin.bonus_schedule, streak);
+  const rawBase = num(rules.checkin.base);
+  const rawBonus = bonusOf(rules.checkin.bonus_schedule, streak);
+  // 会员签到加倍（文档P 会员权益）：倍率作用于「基础+阶梯」合计，非会员一字不变。
+  // 两列按同倍率缩放后仍满足 base_amount + bonus_amount = reward_amount，流水口径不破。
+  // 门是「这个账户是不是会员」，不是「规则开没开」——只看规则会把非会员一起翻倍。
+  const cfg = rules.checkin.member;
+  const scaleBp = cfg.enabled && await isMember(supabase, principal.id) ? num(cfg.multiplier_bp) : 10000;
+  const baseAmt = Math.round((rawBase * scaleBp) / 10000);
+  const bonus = Math.round((rawBonus * scaleBp) / 10000);
   const reward = baseAmt + bonus;
 
   const checkinId = crypto.randomUUID();
@@ -892,7 +919,15 @@ export async function coinOrderReward(supabase, order, { operatorId = null } = {
     paid = Number(data?.actual_paid_amount_base) || 0;
   }
   if (paid <= 0) return { granted: false, reason: "no_amount" };
-  const { rate_bp, min, max } = rules.order_reward;
+  // 会员档（文档P 会员权益）：开启且买家当前有效会员 ⇒ 用会员费率与会员上下限，否则走站点默认
+  let { rate_bp, min, max } = rules.order_reward;
+  let memberHit = false;
+  if (rules.order_reward.member.enabled && await isMember(supabase, order.user_id)) {
+    rate_bp = num(rules.order_reward.member.rate_bp);
+    min = num(rules.order_reward.member.min);
+    max = num(rules.order_reward.member.max);
+    memberHit = true;
+  }
   let reward = Math.round((paid * rate_bp) / 10000);
   reward = Math.max(min, Math.min(reward, max));
   if (reward <= 0) return { granted: false, reason: "zero_reward" };
@@ -906,12 +941,92 @@ export async function coinOrderReward(supabase, order, { operatorId = null } = {
       userId: order.user_id, msgType: "coin_order_reward", title: "收货返币到账",
       content: `订单已完成，获得 ${reward} 金币，可在金币中心查看`, refType: "order", refId: order.id,
     });
-    return { granted: true, reward_amount: reward, balance: res.after, txn_id: res.txn_id };
+    return { granted: true, reward_amount: reward, balance: res.after, txn_id: res.txn_id, member: memberHit };
   }
   if (res.reason === "duplicated") {
     return { granted: false, reason: "duplicated", txn_id: await txnByIdem(supabase, idemKey) };
   }
   return { granted: false, reason: res.reason };
+}
+
+// —— 下级下单 → 直接上级按下级实付百分比得币（文档P 会员权益，单级）——
+// 只查 invite_relations 里"我是谁的被邀请人"这一行，不向上递归（他裁定：50% 只给上级，不往上了）。
+// 幂等键按订单：一笔订单只给一个上级抽一次成；口径与 coinOrderReward 一致（后置到 COMPLETED，退款随 clawbackOrderCoins 收回）。
+export async function inviteOrderCoinReward(supabase, order) {
+  if (!(await coinsEnabled(supabase))) return { granted: false, reason: "coins_disabled" };
+  const rules = await coinRules(supabase);
+  const cfg = rules.invite_order_reward;
+  if (!cfg.enabled || num(cfg.rate_bp) <= 0) return { granted: false, reason: "rule_off" };
+  const { data: relation } = await supabase.from("invite_relations")
+    .select("id,inviter_id").eq("invitee_id", order.user_id).maybeSingle();
+  const inviterId = relation?.inviter_id ?? null;
+  if (!inviterId || inviterId === order.user_id) return { granted: false, reason: "no_inviter" };
+  if (cfg.member_only && !(await isMember(supabase, inviterId))) return { granted: false, reason: "inviter_not_member" };
+  let paid = Number(order.actual_paid_amount_base);
+  if (!Number.isSafeInteger(paid)) {
+    const { data } = await supabase.from("orders").select("id,actual_paid_amount_base").eq("id", order.id).maybeSingle();
+    paid = Number(data?.actual_paid_amount_base) || 0;
+  }
+  if (paid <= 0) return { granted: false, reason: "no_amount" };
+  let reward = Math.round((paid * num(cfg.rate_bp)) / 10000);
+  reward = Math.max(num(cfg.min), Math.min(reward, num(cfg.max)));
+  if (reward <= 0) return { granted: false, reason: "zero_reward" };
+  const idemKey = `coin:invite-order:${order.id}`;
+  const res = await changeCoins(supabase, {
+    userId: inviterId, amount: reward, txnType: "invite_reward",
+    refType: "order", refId: order.id, idemKey, remark: `下级订单 ${order.order_no ?? order.id} 分成`,
+  });
+  if (res.ok) {
+    await emit(supabase, {
+      userId: inviterId, msgType: "invite_reward", title: "邀请奖励已到账",
+      content: `下级订单完成，获得 ${reward} 金币，可在金币中心查看`, refType: "order", refId: order.id,
+    });
+    return { granted: true, reward_amount: reward, balance: res.after, txn_id: res.txn_id, inviter_id: inviterId };
+  }
+  if (res.reason === "duplicated") {
+    return { granted: false, reason: "duplicated", txn_id: await txnByIdem(supabase, idemKey) };
+  }
+  return { granted: false, reason: res.reason };
+}
+
+// —— 退款回收金币（refunds.executeRefund 每笔退款完结后调用）——
+// 口径：按下单返币/上级分成两笔原始流水，按「累计退款额 / 实付额」比例收回到位；逐笔幂等（一笔退款一个键）。
+// 余额已被花掉时只收现有余额，差额记在流水备注里，不把余额打成负数。
+export async function clawbackOrderCoins(supabase, order, { refundId, refundedBase }) {
+  const paid = num(order.actual_paid_amount_base);
+  if (paid <= 0 || num(refundedBase) <= 0) return { clawed: false, reason: "no_amount" };
+  const ratio = Math.min(1, num(refundedBase) / paid);
+  const sources = [];
+  for (const key of [`coin:order:${order.id}`, `coin:invite-order:${order.id}`]) {
+    const { data } = await supabase.from("coin_txns").select("id,user_id,amount").eq("idem_key", key).maybeSingle();
+    if (data && num(data.amount) > 0) sources.push(data);
+  }
+  if (!sources.length) return { clawed: false, reason: "no_reward" };
+
+  const items = [];
+  for (const src of sources) {
+    const granted = num(src.amount);
+    const target = Math.round(granted * ratio);
+    const { data: done } = await supabase.from("coin_txns").select("amount")
+      .eq("ref_type", "order_refund").eq("ref_id", order.id)
+      .eq("user_id", src.user_id).eq("reversal_of", src.id);
+    const already = (done ?? []).reduce((s, r) => s + Math.abs(num(r.amount)), 0);
+    const delta = target - already;
+    if (delta <= 0) { items.push({ txn_id: src.id, skipped: "already" }); continue; }
+    const account = await accountRow(supabase, src.user_id);
+    const take = Math.min(delta, Math.max(0, num(account?.balance)));
+    if (take <= 0) { items.push({ txn_id: src.id, skipped: "empty" }); continue; }
+    const res = await changeCoins(supabase, {
+      userId: src.user_id, amount: -take, txnType: "revoke",
+      refType: "order_refund", refId: order.id,
+      idemKey: `coin:refund:${refundId}:${src.id}`,
+      remark: `订单 ${order.order_no ?? order.id} 退款回收金币${take < delta ? `（余额不足，少收 ${delta - take}）` : ""}`,
+      reversalOf: src.id,
+    });
+    if (res.ok) items.push({ txn_id: src.id, clawed: take, short: delta - take });
+    else items.push({ txn_id: src.id, failed: res.reason });
+  }
+  return { clawed: true, ratio, items };
 }
 
 // —— 邀请金币到账（决策 D-5：invite_rewards.reward_type=coin 时由 invite.settleReward 调用）——

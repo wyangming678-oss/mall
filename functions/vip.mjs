@@ -100,6 +100,20 @@ export async function activeVip(supabase, userId, { nowMs = Date.now() } = {}) {
   return null;
 }
 
+// 后台批量读：一次查询拿整页用户的当前有效期，供用户列表打「会员/普通」标签。
+// 刻意不做读时降级（activeVip 那次写库留给 T6/HB2）：列表是纯读路径，不该每翻一页就改权益行。
+export async function activeVipExpiryMap(supabase, userIds, { nowMs = Date.now() } = {}) {
+  const out = new Map();
+  const ids = [...new Set(userIds.filter(Boolean))];
+  if (!ids.length) return out;
+  const { data } = await supabase.from("user_vips").select("user_id,expire_at")
+    .in("user_id", ids).eq("status", "active").gt("expire_at", iso(nowMs))
+    .order("expire_at", { ascending: false });
+  // 续费叠加会有多行 active，已按到期日倒序 ⇒ 每人第一行就是最长的那条，与 activeVip 同口径
+  for (const row of data ?? []) if (!out.has(row.user_id)) out.set(row.user_id, row.expire_at);
+  return out;
+}
+
 // —— 到期降级：status 条件更新（0 行=已被他人处理），每次成功翻转写一条到期消息 ——
 async function expireVips(supabase, { nowMs, userId = null, limit = SCAN_LIMIT }) {
   const nowStr = iso(nowMs);

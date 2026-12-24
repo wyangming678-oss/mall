@@ -3,7 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 import { call } from "../api";
 import { Link, RedirectTo } from "../router";
 import { useSite } from "../site";
-import { formatBase } from "../const";
+import { formatDisplay } from "../const";
 import { CartLoading } from "../components/CartLoading";
 import { SubHeader } from "../components/SubHeader";
 import { fmtDate, INVOICE_STATUS_TEXT, INVOICE_TYPE_TEXT, shopErr, type Invoice, type InvoiceListResult } from "../trade";
@@ -75,7 +75,7 @@ export function InvoicesPage() {
                 <span className={"px-1.5 text-xs " + (STATUS_CLASS[it.status] ?? "border border-muted-foreground/40 text-muted-foreground")}>
                   {t("status.invoice." + it.status, INVOICE_STATUS_TEXT[it.status] ?? it.status)}
                 </span>
-                <span className="ml-auto text-sm font-bold text-primary">{formatBase(it.amount_base)}</span>
+                <span className="ml-auto text-sm font-bold text-primary">{formatDisplay(it.amount_base)}</span>
               </div>
               <p className="text-sm">
                 <span className="text-muted-foreground">{t("status.invoice_type." + it.invoice_type, INVOICE_TYPE_TEXT[it.invoice_type] ?? it.invoice_type)}{t("order.invoice_head", "抬头：")}</span>

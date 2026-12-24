@@ -1,7 +1,12 @@
 // 极简 path 路由（base-path 感知：首屏始终解析为首页，深链/子路径预览都能命中）
 import { createContext, useCallback, useContext, useEffect, useState, type AnchorHTMLAttributes, type MouseEvent, type ReactNode } from "react";
 
-const ROUTE_ROOTS = ["login", "register", "me", "category", "search", "page", "product", "cart", "checkout", "orders", "order", "coupons", "wallet", "coins", "installment", "activity", "admin"];
+const ROUTE_ROOTS = ["login", "register", "me", "category", "search", "page", "product", "cart", "checkout", "orders", "order", "coupons", "wallet", "coins", "vip", "installment", "activity", "admin"];
+
+// 旧链接别名（首页装修的会员入口与历史分享仍写 /vip）。
+// 必须在路由解析阶段就折掉：首屏子组件的 effect 早于 RouterProvider 订阅，
+// 用「挂载后 RedirectTo」只会改掉 URL、路径状态停在新地址之前的空白页。
+const ROUTE_ALIASES: Record<string, string> = { "/vip": "/me/vip" };
 
 function stripFile(pathname: string): string {
   return pathname.replace(/\/index\.html$/, "/");
@@ -15,8 +20,10 @@ function detectInitial(pathname: string): { base: string; route: string } {
   for (let i = 0; i < segs.length; i += 1) {
     if (ROUTE_ROOTS.includes(segs[i])) {
       const base = `/${segs.slice(0, i).join("/")}${i ? "/" : ""}`;
-      const route = `/${segs.slice(i).join("/")}`;
-      return { base, route: route === "/" ? "/" : route };
+      const raw = `/${segs.slice(i).join("/")}`;
+      const route = ROUTE_ALIASES[raw] ?? (raw === "/" ? "/" : raw);
+      if (route !== raw) window.history.replaceState({}, "", base.replace(/\/$/, "") + route);
+      return { base, route };
     }
   }
   const base = p.endsWith("/") ? p : p.slice(0, p.lastIndexOf("/") + 1);
@@ -34,7 +41,8 @@ function toAbs(to: string): string {
 function routeFrom(pathname: string): string {
   const p = stripFile(pathname);
   const rest = p.startsWith(BASE) ? p.slice(BASE.length) : p;
-  return `/${rest.replace(/^\/+/, "").replace(/\/+$/, "")}`;
+  const route = `/${rest.replace(/^\/+/, "").replace(/\/+$/, "")}`;
+  return ROUTE_ALIASES[route] ?? route;
 }
 
 const PathContext = createContext<string>(initial.route);
@@ -46,8 +54,10 @@ function currentQuery(): Record<string, string> {
 }
 
 export function navigate(to: string, replace = false) {
-  const target = toAbs(to);
-  if (window.location.pathname === target) return;
+  const target = toAbs(ROUTE_ALIASES[to] ?? to);
+  // 要比「路径+查询」而不是只比路径：去掉筛选参数（如 ?brand=/?q=）时路径没变，
+  // 只比路径会把这次跳转当成原地不动直接 return，按钮点了没反应。
+  if (window.location.pathname + window.location.search === target) return;
   if (replace) window.history.replaceState({}, "", target);
   else {
     window.history.pushState({}, "", target);
@@ -55,6 +65,17 @@ export function navigate(to: string, replace = false) {
     window.scrollTo(0, 0);
   }
   for (const fn of listeners) fn();
+}
+
+/**
+ * 登录/注册成功后的回跳目标（?next=）。只认站内相对路径：
+ * "//evil.com" 与 "/\evil.com" 会被浏览器当协议相对地址跳出站外，后台页也不该由前台参数决定。
+ * 不合规就返回空串，调用方回落默认目标。
+ */
+export function safeNext(raw?: string): string {
+  if (!raw || !raw.startsWith("/") || raw.startsWith("//") || raw.includes("\\")) return "";
+  const path = raw.split("?")[0].split("#")[0];
+  return path === "/admin" || path.startsWith("/admin/") ? "" : raw;
 }
 
 export function usePath() {

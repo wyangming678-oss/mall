@@ -73,6 +73,8 @@ export function wdErrText(code: string, t: (k: string, zh?: string) => string): 
     claim_conflict: ["withdraw.err.busy", "余额正在变动，请重试"],
     state_conflict: ["withdraw.err.state", "该提现单已处理，请刷新查看"],
     not_found: ["withdraw.err.gone", "提现单不存在"],
+    // 文档U 闸门①：后端把未实名的提现申请挡在 409 kyc_required，Wallet 据此显示去认证的引导
+    kyc_required: ["kyc.err.required", "该操作需先完成实名认证"],
   };
   const key = hit[code];
   return key ? t(key[0], key[1]) : "";

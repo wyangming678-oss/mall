@@ -2407,6 +2407,7 @@
         "npm:@base-ui/react@^1.7.0",
         "npm:@hookform/resolvers@^5.7.1",
         "npm:@shadcn/react@0.3",
+        "npm:@supabase/supabase-js@2.57.4",
         "npm:@tailwindcss/postcss@4.2.1",
         "npm:@types/node@22.19.19",
         "npm:@types/qrcode@^1.5.6",

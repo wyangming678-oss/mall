@@ -35,6 +35,8 @@ export interface ProductItem {
   rating_avg?: number | null;
   rating_count?: number;
   sold_total?: number;
+  /** 后台「放到页面」勾选：home=首页置顶，activity=促销专区置顶 */
+  pages?: string[];
 }
 
 export interface ProductsPage {
@@ -59,8 +61,19 @@ export interface ProductSku {
 export interface ProductFull extends ProductItem {
   description: string;
   description_i18n?: Record<string, string> | null;
-  extra: Record<string, unknown>;
+  extra: ProductExtra;
   status?: string;
+}
+
+/**
+ * 抓取批次落在 products.extra 的规格元数据（后台只当通用 jsonb 存，不校验这几个键）：
+ * axes=规格轴与取值、sku_attrs=规格名→各轴取值、sku_images=规格名→该规格的图集存储键。
+ */
+export interface ProductExtra {
+  axes?: { name: string; values: string[] }[];
+  sku_attrs?: Record<string, Record<string, string>>;
+  sku_images?: Record<string, string[]>;
+  [key: string]: unknown;
 }
 
 export interface ProductDetailResult {
@@ -118,13 +131,31 @@ export function useCatalogBrands(categoryId?: string | null) {
   return items;
 }
 
-/** 服务端固定每页 20 条；重取时最多回补 5 页，避免深滚列表发出几十次往返 */
+/** 服务端默认每页 20 条；重取时最多回补 5 页，避免深滚列表发出几十次往返 */
 const PAGE = 20;
 const MAX_RELOAD_PAGES = 5;
 
-/** 追加式分页：loadMore 拼接下一页（offset+20，服务端读 21 判 hasMore）；目录指纹变化时按当前深度整体重取 */
-export function useCatalogProducts(params: { category_id?: string | null; keyword?: string; brand?: string; installment?: boolean }) {
-  const key = `${params.category_id ?? ""}|${params.keyword ?? ""}|${params.brand ?? ""}|${params.installment ? "i" : ""}`;
+export interface CatalogParams {
+  category_id?: string | null;
+  keyword?: string;
+  brand?: string;
+  installment?: boolean;
+  /** default | price_asc | price_desc | sales | installment | mix */
+  sort?: string;
+  /** 本位币分；由函数层按 SKU 最低价过滤 */
+  minPrice?: number | null;
+  maxPrice?: number | null;
+  /** 每页条数（1–100）：首页 100 件用它一次拉全，其余页面保持 20 */
+  limit?: number;
+}
+
+/** 追加式分页：loadMore 拼接下一页（offset+limit，服务端读 limit+1 判 hasMore）；目录指纹变化时按当前深度整体重取 */
+export function useCatalogProducts(params: CatalogParams) {
+  const size = params.limit ?? PAGE;
+  const key = [
+    params.category_id ?? "", params.keyword ?? "", params.brand ?? "", params.installment ? "i" : "",
+    params.sort ?? "", params.minPrice ?? "", params.maxPrice ?? "", size,
+  ].join("|");
   const tick = useCatalogTick();
   const [state, setState] = useState<{ items: ProductItem[]; hasMore: boolean; loading: boolean; error: string | null; loaded: boolean }>({
     items: [], hasMore: false, loading: false, error: null, loaded: false,
@@ -140,6 +171,10 @@ export function useCatalogProducts(params: { category_id?: string | null; keywor
       keyword: params.keyword || undefined,
       brand: params.brand || undefined,
       installment: params.installment ? "true" : undefined,
+      sort: params.sort && params.sort !== "default" ? params.sort : undefined,
+      min_price: params.minPrice ?? undefined,
+      max_price: params.maxPrice ?? undefined,
+      limit: size === PAGE ? undefined : size,
       offset,
     },
   }), [key]);
@@ -148,7 +183,7 @@ export function useCatalogProducts(params: { category_id?: string | null; keywor
     setState((s) => ({ ...s, loading: true, error: null }));
     try {
       const n = Math.min(Math.max(pages, 1), MAX_RELOAD_PAGES);
-      const resp = await Promise.all(Array.from({ length: n }, (_, i) => fetchOne(i * PAGE)));
+      const resp = await Promise.all(Array.from({ length: n }, (_, i) => fetchOne(i * size)));
       const seen = new Set<string>();
       const items: ProductItem[] = [];
       for (const page of resp) {
@@ -163,7 +198,7 @@ export function useCatalogProducts(params: { category_id?: string | null; keywor
     } catch (e) {
       setState((s) => ({ ...s, loading: false, error: e instanceof Error && e.message ? e.message : text("common.load_failed", "加载失败"), loaded: true }));
     }
-  }, [fetchOne]);
+  }, [fetchOne, size]);
 
   useEffect(() => {
     if (keyRef.current !== key) {
@@ -174,13 +209,30 @@ export function useCatalogProducts(params: { category_id?: string | null; keywor
   }, [key, tick, reload]);
 
   const loadMore = useCallback(() => {
-    void fetchOne(pagesRef.current * PAGE)
+    void fetchOne(pagesRef.current * size)
       .then((page) => {
         pagesRef.current += 1;
         setState((s) => ({ items: [...s.items, ...page.items], hasMore: page.has_more, loading: false, error: null, loaded: true }));
       })
       .catch((e) => setState((s) => ({ ...s, loading: false, error: e instanceof Error && e.message ? e.message : text("common.load_failed", "加载失败") })));
-  }, [fetchOne]);
+  }, [fetchOne, size]);
 
   return { ...state, loadMore };
+}
+
+/**
+ * 投放位置顶商品：目录分页只取前 20 条，勾了投放位的商品可能排在更后面，
+ * 楼层据此把置顶项提到最前（首页取 home，促销专区取 activity）。
+ */
+export function useCatalogPinned(page: "home" | "activity") {
+  const [items, setItems] = useState<ProductItem[]>([]);
+  const tick = useCatalogTick();
+  useEffect(() => {
+    let alive = true;
+    call<{ items: ProductItem[] }>("catalog/pinned", { query: { page } })
+      .then((r) => { if (alive) setItems(r.items ?? []); })
+      .catch(() => undefined);
+    return () => { alive = false; };
+  }, [page, tick]);
+  return items;
 }

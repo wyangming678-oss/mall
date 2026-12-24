@@ -27,6 +27,8 @@ export function SiteHeader() {
   /* 窄屏：品牌+账户一行、搜索一行（导航交给底部 Tab 栏）；md 起恢复单行（品牌·导航·搜索·账户） */
   /* 首页顶栏即动态带：Logo/搜索这一栏铺品牌底色 + 商品图标向外扩散，其他页面保持白底 */
   const onHome = path === "/";
+  /* 商品详情页只留 Logo 一行：搜索框与消息/订单/账户入口不显示，避免和页面里的分享、下单动作抢注意力 */
+  const focusProduct = path === "/product";
   return (
     <header className={"sticky top-0 z-30 border-b overflow-hidden " + (onHome ? "hero-band" : "bg-background/85 backdrop-blur")}>
       {onHome && <HeroBand />}
@@ -53,7 +55,7 @@ export function SiteHeader() {
           ))}
         </nav>
         {/* key 只在跳转后 URL 关键词变化时重挂载，输入中途不会被覆写；/search 页自带输入框，顶栏不再重复渲染 */}
-        {path !== "/search" && (
+        {!focusProduct && path !== "/search" && (
           <form key={`${path}|${applied}`} role="search" onSubmit={submitSearch} className="order-2 flex min-w-0 basis-full items-center gap-1.5 md:order-none md:basis-48 md:max-w-xs md:flex-1">
             <input
               name="q"
@@ -70,7 +72,7 @@ export function SiteHeader() {
             </button>
           </form>
         )}
-        {user ? (
+        {!focusProduct && (user ? (
           <span className="flex shrink-0 items-center gap-2">
             <Link
               to="/me/messages"
@@ -95,7 +97,7 @@ export function SiteHeader() {
           >
             {t("site.login", "登录")}
           </button>
-        )}
+        ))}
       </div>
     </header>
   );

@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { call, newIdem } from "../api";
 import { Link, RedirectTo } from "../router";
 import { useSite } from "../site";
-import { baseUnit, formatBase } from "../const";
+import { formatDisplay } from "../const";
 import { CartLoading } from "../components/CartLoading";
 import { SubHeader } from "../components/SubHeader";
 import { ProofUploadForm, QrTicketCard, type QrTicket } from "../components/PayFlow";
@@ -25,13 +25,10 @@ function planName(plan: VipPlan, lang: string): string {
   return plan.name_i18n?.[lang] ?? plan.name;
 }
 
-/** 折后价示例：100 元商品按会员折扣后应付多少 */
-function sampleAfter(priceBase: number, rate: number): string {
-  return formatBase(Math.floor((priceBase * rate) / 10000));
-}
-
 export function VipPage() {
   const { user, currencies, config, lang, ready, refresh: refreshSite, t, tf } = useSite();
+  // 未登录一律进登录页；带上 ?next= 让登录成功后回到会员页，而不是每次都落到「我的」
+  const loginHref = `/login?next=${encodeURIComponent("/me/vip")}`;
   const { data, loading, error, refresh } = useLoader<VipData>(async () => {
     const [plans, me, pays] = await Promise.all([
       call<{ items: VipPlan[] }>("vip/plans", { token: "user" }),
@@ -59,7 +56,7 @@ export function VipPage() {
   useEffect(() => { void lazyTick("user"); }, []);
 
   if (!ready) return <div className="grid place-items-center py-16"><CartLoading label={t("vip.loading", "正在加载会员…")} /></div>;
-  if (!user) return <RedirectTo to="/login" />;
+  if (!user) return <RedirectTo to={loginHref} />;
 
   const vip = data?.me.vip ?? null;
   const myPlan = data?.plans.find((p) => p.plan_id === vip?.plan_id) ?? null;
@@ -68,6 +65,13 @@ export function VipPage() {
   // 刚下单生成的分项在下方「开通方式」里带凭证上传，列表里先排除，避免同一分项出现两个上传表单
   const pending = (data?.vipPayments ?? []).filter((p) => ["PENDING_SUBMIT", "PENDING_REVIEW", "REJECTED"].includes(p.status) && p.id !== ticket?.payment_id);
   const stackOn = config?.switches?.vip_coupon_stack !== false;
+  // 权益文案按现网配置出词：规则没开就不宣传（避免「页面上写着、实际不到账」）
+  const rules = config?.coin_rules;
+  const orderMemberBp = rules?.order_reward?.enabled && rules.order_reward.member?.enabled ? Number(rules.order_reward.member.rate_bp ?? 0) : 0;
+  const inviteOrderBp = rules?.invite_order_reward?.enabled ? Number(rules.invite_order_reward.rate_bp ?? 0) : 0;
+  const checkinMultiplierBp = rules?.checkin?.member?.enabled ? Number(rules.checkin.member.multiplier_bp ?? 10000) : 10000;
+  const weeklyPackCount = config?.vip_weekly?.enabled ? (config.vip_weekly.coupon_template_ids?.length ?? 0) : 0;
+  const shownRate = vip?.discount_rate ?? data?.plans[0]?.discount_rate ?? 0;
 
   async function buy(plan: VipPlan) {
     setBusyPlan(plan.plan_id);
@@ -84,7 +88,7 @@ export function VipPage() {
       });
       if (r.pay_method === "BALANCE") {
         setTicket(null);
-        setNotice(tf("vip.joined_notice", { plan: planName(plan, lang), date: fmtDate(r.vip.expire_at), balance: money(r.balance_after, symbol) }, "{plan} 已开通，有效期至 {date}，余额还剩 {balance}"));
+        setNotice(tf("vip.joined_notice", { plan: planName(plan, lang), date: fmtDate(r.vip.expire_at), balance: formatDisplay(r.balance_after) }, "{plan} 已开通，有效期至 {date}，余额还剩 {balance}"));
         // 余额是站点上下文里的数，不刷新的话「现余额」会一直停在扣款前
         void refreshSite();
       } else {
@@ -124,7 +128,7 @@ export function VipPage() {
             </p>
             <p className="text-xs text-muted-foreground">
               {tf("vip.date_range", { from: fmtDate(vip.start_at), to: fmtDate(vip.expire_at) }, "{from} 起 → {to} 止")} ·{" "}
-              {t("vip.deal_price", "成交价")} {vip.purchase_price_base === 0 ? t("vip.gifted", "后台赠送") : formatBase(vip.purchase_price_base)}
+              {t("vip.deal_price", "成交价")} {vip.purchase_price_base === 0 ? t("vip.gifted", "后台赠送") : formatDisplay(vip.purchase_price_base)}
             </p>
             {!!vip.benefits_snapshot.length && (
               <ul className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
@@ -139,6 +143,29 @@ export function VipPage() {
           <p className="text-sm text-muted-foreground">{t("vip.none_note", "当前不是会员：开通后下单自动享会员折扣，续费在原到期日之后顺延。")}</p>
         )}
       </section>
+
+      {(shownRate > 0 || orderMemberBp > 0 || inviteOrderBp > 0 || weeklyPackCount > 0 || checkinMultiplierBp > 10000) && (
+      <section className="flex flex-col gap-2 border-b border-border/70 pb-4">
+        <p className="text-sm font-medium">{t("vip.benefits_title", "会员权益")}</p>
+        <ul className="flex flex-col gap-1.5 text-sm">
+          {shownRate > 0 && (
+            <li className="flex gap-2"><span className="shrink-0 text-primary">✓</span><span>{tf("vip.benefit_discount", { rate: rateText(shownRate) }, "全站商品 {rate}")}</span></li>
+          )}
+          {orderMemberBp > 0 && (
+            <li className="flex gap-2"><span className="shrink-0 text-primary">✓</span><span>{tf("vip.benefit_order_coins", { pct: Math.round(orderMemberBp / 100) }, "会员下单返实付金额 {pct}% 金币")}</span></li>
+          )}
+          {inviteOrderBp > 0 && (
+            <li className="flex gap-2"><span className="shrink-0 text-primary">✓</span><span>{tf("vip.benefit_invite", { pct: Math.round(inviteOrderBp / 100) }, "好友通过你的邀请下单，你返其实付金额 {pct}% 金币（仅直接上级）")}</span></li>
+          )}
+          {weeklyPackCount > 0 && (
+            <li className="flex gap-2"><span className="shrink-0 text-primary">✓</span><span>{tf("vip.benefit_weekly", { n: weeklyPackCount }, "每周一自动发放 {n} 张满减券")}</span></li>
+          )}
+          {checkinMultiplierBp > 10000 && (
+            <li className="flex gap-2"><span className="shrink-0 text-primary">✓</span><span>{tf("vip.benefit_checkin", { x: Number((checkinMultiplierBp / 10000).toFixed(1)) }, "每日签到金币 ×{x}")}</span></li>
+          )}
+        </ul>
+      </section>
+      )}
 
       {!!pending.length && (
         <section className="flex flex-col gap-3 border-b border-border/70 pb-4">
@@ -172,7 +199,7 @@ export function VipPage() {
             onClick={() => setPayMethod("BALANCE")}
             className={"border px-3 py-1.5 text-sm transition " + (payMethod === "BALANCE" ? "border-primary bg-primary text-primary-foreground" : "hover:border-primary")}
           >
-            {tf("vip.pay_by_balance", { amt: money(user.balance, symbol) }, "余额支付（即时开通 · 现余额 {amt}）")}
+            {tf("vip.pay_by_balance", { amt: formatDisplay(user.balance) }, "余额支付（即时开通 · 现余额 {amt}）")}
           </button>
           {qrChannels.length > 0 && (
             <button
@@ -223,7 +250,7 @@ export function VipPage() {
                 <span className="flex flex-wrap items-baseline gap-2">
                   <b className="text-base">{planName(plan, lang)}</b>
                   <span className="text-sm text-primary">{rateText(plan.discount_rate)}</span>
-                  <span className="text-xs text-muted-foreground">{tf("vip.plan_days_sample", { days: plan.duration_days, unit: baseUnit(), amt: sampleAfter(10000, plan.discount_rate) }, "{days} 天 · 买 {unit}100 商品约 {amt}")}</span>
+                  <span className="text-xs text-muted-foreground">{tf("vip.plan_days_sample", { days: plan.duration_days, off: Math.round((10000 - plan.discount_rate) / 100) }, "{days} 天 · 结账立省 {off}%")}</span>
                 </span>
                 {!!plan.benefits.length && (
                   <span className="flex flex-wrap gap-x-4 text-xs text-muted-foreground">

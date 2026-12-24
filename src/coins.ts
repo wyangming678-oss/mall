@@ -34,6 +34,9 @@ export interface CoinOverview {
     bonus_schedule: CoinCheckinBonusStep[];
     order_reward_enabled: boolean;
     order_reward_rate_bp: number;
+    is_member: boolean;
+    member_checkin_multiplier_bp: number;
+    member_order_reward_rate_bp: number;
   };
   offset: number;
   limit: number;

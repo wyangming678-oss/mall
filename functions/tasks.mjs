@@ -11,7 +11,9 @@ import { taskExpireCoupons } from "./coupons.mjs";
 import { settlePendingRewards } from "./invite.mjs";
 import { continueRefund, REFUND_RESIDUAL_MS } from "./refunds.mjs";
 import { taskExpireVips } from "./vip.mjs";
+import { taskVipWeeklyPack } from "./weekly.mjs";
 import { taskExpireAnnouncements } from "./announcements.mjs";
+import { taskRefreshExchangeRates } from "./fx.mjs";
 import { recordTaskHealth, AUTO_CONFIRM_DAYS, TICK_MIN_INTERVAL_MS } from "./stats.mjs";
 
 const SCAN_LIMIT = 50;
@@ -158,7 +160,7 @@ export async function tasksTick(supabase, principal) {
   });
 }
 
-// 九个到期任务的批次执行体；T1–T9 的口径、限量与逐行 CAS 认领完全不变。
+// 十个任务的批次执行体；T1–T9 的口径、限量与逐行 CAS 认领完全不变，T10 只在周一发会员券包。
 async function runTaskBatch(supabase, nowMs, actor) {
   // 单任务失败不再中断整批（AN7 需要看到哪条任务挂了）
   const runners = {
@@ -171,6 +173,10 @@ async function runTaskBatch(supabase, nowMs, actor) {
     T7: () => taskExpireAnnouncements(supabase, nowMs),
     T8: () => taskReleaseStaleSlots(supabase, nowMs),
     T9: () => taskSettleInviteRewards(supabase, nowMs),
+    // T10 只回数字（看板 counts 的类型是 Record<string, number>）；跳过原因见 weekly.mjs 返回值
+    T10: async () => (await taskVipWeeklyPack(supabase, nowMs)).issued ?? 0,
+    // T11 自动汇率：18h 节流 + 后台开关；返回本次写入的币种数
+    T11: () => taskRefreshExchangeRates(supabase, nowMs),
   };
   const started = Date.now();
   const counts = {};

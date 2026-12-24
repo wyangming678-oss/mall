@@ -74,6 +74,12 @@ async function heldByUser(supabase, templateId, userId) {
     .eq("template_id", templateId).eq("user_id", userId).in("status", HOLD_LIMIT_STATUS));
 }
 
+// 「每个账户每张券只能领一次」：只要历史上领到过（含已用/已过期）就不再算可领；
+// 被后台撤销（REVOKED）的实例不占名额，允许重新领。
+async function everClaimed(supabase, templateId, userId) {
+  return (await heldByUser(supabase, templateId, userId)) > 0;
+}
+
 const grantIdemKey = (templateId, userId, seq) => `grant:${templateId}:${userId}:${seq}`;
 
 // —— 发放内核（文档B §4 防刷顺序；idem_key 兜底重复发放）——
@@ -329,11 +335,14 @@ export async function couponCenter(supabase, principal) {
     const held = principal?.id ? await heldByUser(supabase, t.id, principal.id) : 0;
     const quotaLeft = t.unlimited ? null : money(t.total_quota) - money(t.issued_count);
     const limitLeft = money(t.per_user_limit) - held;
+    // 每账户每券一次：领到过就不给再点，余额上限之外的独立判断
+    const claimed = held > 0;
     items.push({
       ...templateCenterView(t),
       my_held: held,
+      my_claimed: claimed,
       remaining_quota: quotaLeft === null ? null : Math.max(quotaLeft, 0),
-      can_claim: limitLeft > 0 && (quotaLeft === null || quotaLeft > 0),
+      can_claim: !claimed && limitLeft > 0 && (quotaLeft === null || quotaLeft > 0),
       sold_out: quotaLeft !== null && quotaLeft <= 0,
     });
   }
@@ -349,6 +358,10 @@ export async function couponClaim(supabase, principal, body) {
   }
   if (!windowOpen(template)) {
     throw new AppError(410, "coupon_unavailable", "优惠券不在领取时间窗口内", { template_id: templateId });
+  }
+  // 每账户每券一次：与 per_user_limit 无关，历史领到过（含已用/已过期）就拒绝
+  if (await everClaimed(supabase, templateId, principal.id)) {
+    throw new AppError(409, "coupon_already_claimed", "该优惠券每个账户只能领取一次", { template_id: templateId });
   }
   // seq 取当前持有条数：每次自助领取用独立 idem_key，重复/并发领取自然去重
   const seq = await heldByUser(supabase, templateId, principal.id);

@@ -1,5 +1,5 @@
 // 退款售后（文档B §5、文档C R1/R2/RF1/RF2 + D8 二期）：一单多笔部分退款、驳回零资源触碰、
-// 完成动作四步各自幂等（T5 可重放）。资金上限不变式：累计退款额硬上限 = 实付额。
+// 完成动作五步各自幂等（T5 可重放）。资金上限不变式：累计退款额硬上限 = 实付额。
 import { AppError, isUniqueViolation } from "./errors.mjs";
 import { adminGuard, writeAudit } from "./permissions.mjs";
 import { signedUrlForKey } from "./files.mjs";
@@ -7,6 +7,8 @@ import { applyStockChange } from "./inventory.mjs";
 import { changeBalance, vAmount } from "./wallet.mjs";
 import { channelRegistry, fulfillmentOfMethod } from "./channels.mjs";
 import { allowedActions, assertLegalCombo, readOrder, writeStatusLog } from "./order_state.mjs";
+import { clawbackOrderCoins } from "./coins.mjs";
+import { clawbackCommission } from "./distribution.mjs";
 import { emit } from "./notify.mjs";
 import { nowIso, pageParams, pageResult, vEnum, vInt, vStr, vUuid, countRows } from "./validate.mjs";
 
@@ -532,7 +534,7 @@ async function executeRefund(supabase, { refund, order, operatorId = null, opera
 
   // ③ 券默认不恢复（方案 §7.6，一期不做摊算）
 
-  // ④ 累计判定：本次完结后 ΣCOMPLETED 与实付比较 → 整单退完到 REFUNDED 终态，否则回 PAID 以便续退
+  // ④ 累计判定：本次完结后 ΣCOMPLETED 与实付比较 → 整单退完到 REFUNDED 终态，否则退回申请前状态以便续退
   const now = nowIso();
   let completedBefore = 0;
   {
@@ -543,12 +545,16 @@ async function executeRefund(supabase, { refund, order, operatorId = null, opera
   }
   const newTotal = completedBefore + moneyNum(refund.amount_base);
   const fully = newTotal >= moneyNum(order.actual_paid_amount_base);
-  const desired = fully ? "REFUNDED" : "PAID";
+  // 部分退款退回退款申请前的状态（adminRefundCreate 已把它存进 pre_refund_status，驳回分支同一条规则）。
+  // 写死 "PAID" 会把已发货/已完成的单拍成 PAID|PAID|SHIPPED —— 合法矩阵里没有这一格，
+  // 于是买家钱已到账、订单却卡在 REFUNDING 且接口 500。
+  const back = order.pre_refund_status ?? "PAID";
+  const desired = fully ? "REFUNDED" : back;
 
   if (order.status_order === "REFUNDING") {
     const patch = fully
       ? { status_order: "REFUNDED", status_payment: "REFUNDED", pre_refund_status: null, updated_at: now }
-      : { status_order: "PAID", pre_refund_status: null, updated_at: now };
+      : { status_order: back, pre_refund_status: null, updated_at: now };
     const { data: cas } = await supabase.from("orders").update(patch)
       .eq("id", order.id).eq("status_order", "REFUNDING").eq("status_payment", "PAID").select("id");
     if (!cas?.length) return { completed: false, stage: "order", reason: "conflict", credit, stock };
@@ -564,10 +570,27 @@ async function executeRefund(supabase, { refund, order, operatorId = null, opera
       });
       assertLegalCombo({ ...order, status_order: "REFUNDED", status_payment: "REFUNDED" });
     } else {
-      assertLegalCombo({ ...order, status_order: "PAID", status_payment: "PAID" });
+      assertLegalCombo({ ...order, status_order: back, status_payment: "PAID" });
     }
   } else if (order.status_order !== desired) {
     return { completed: false, stage: "order", reason: "state", status_order: order.status_order, credit, stock };
+  }
+
+  // ⑤ 金币回收：按「累计退款额/实付额」比例收回下单返币与上级分成（逐笔幂等；失败不阻塞退款）
+  let coin = null;
+  try {
+    coin = await clawbackOrderCoins(supabase, order, { refundId: refund.id, refundedBase: newTotal });
+  } catch {
+    coin = { clawed: false, reason: "error" };
+  }
+
+  // ⑤b 分销返佣扣回（文档V V32）：与金币同一把比例尺（累计退款/实付），逐笔幂等；
+  //     上级余额已被花掉 ⇒ 只收现有余额，绝不因扣回落空而阻塞买家退款
+  let dist = null;
+  try {
+    dist = await clawbackCommission(supabase, order, { refundId: refund.id, refundedBase: newTotal });
+  } catch {
+    dist = { clawed: false, reason: "error" };
   }
 
   const { data: done } = await supabase.from("refunds")
@@ -585,7 +608,7 @@ async function executeRefund(supabase, { refund, order, operatorId = null, opera
   return {
     completed: true, fully, amount_base: moneyNum(refund.amount_base),
     remaining_refundable_base: Math.max(0, moneyNum(order.actual_paid_amount_base) - newTotal),
-    wallet_txn_id: walletTxnId, credit, stock,
+    wallet_txn_id: walletTxnId, credit, stock, coin, dist,
     status_order: desired, status_payment: fully ? "REFUNDED" : "PAID",
   };
 }

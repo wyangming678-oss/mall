@@ -5,21 +5,54 @@ import { useCatalogProducts } from "../catalog";
 import { useSite } from "../site";
 import { CartLoading } from "../components/CartLoading";
 import { ProductCard } from "../components/ProductCard";
+import { ProductToolbar, normalizeSort } from "../components/ProductToolbar";
+import { useSeo } from "../seo";
 import { Input } from "@/components/ui/input";
 
 export function SearchPage() {
-  const { t, tf } = useSite();
+  const { t, tf, config } = useSite();
   const query = useQuery();
   const keyword = query.q ?? "";
+  const brand = query.brand ?? "";
+  const typeId = query.type ?? "";
+  const sort = normalizeSort(query.sort);
   const [text, setText] = useState(keyword);
   useEffect(() => { setText(keyword); }, [keyword]);
 
-  const { items, loading, loaded, error, hasMore, loadMore } = useCatalogProducts({ keyword });
+  const siteName = config?.brand.site_name ?? "";
+  const seoTitle = keyword ? tf("cat.search_title", { kw: keyword }, "搜索：{kw}") : t("site.search", "搜索商品");
+  useSeo({
+    title: siteName ? `${seoTitle} · ${siteName}` : seoTitle,
+    description: keyword ? tf("seo.search_desc", { kw: keyword }, "") : undefined,
+    path: keyword ? `/search?q=${encodeURIComponent(keyword)}` : "/search",
+    // 搜索结果页本身不进索引；站内搜索靠 home 的 SearchAction 发现
+    noindex: true,
+  });
+
+  const { items, loading, loaded, error, hasMore, loadMore } = useCatalogProducts({
+    keyword,
+    brand,
+    category_id: typeId || null,
+    sort,
+  });
+
+  function push(next: { kw?: string; brand?: string; type?: string; sort?: string }) {
+    const kw = next.kw ?? keyword;
+    const b = next.brand ?? brand;
+    const ty = next.type ?? typeId;
+    const s = next.sort ?? sort;
+    const params = new URLSearchParams();
+    if (kw.trim()) params.set("q", kw.trim());
+    if (b) params.set("brand", b);
+    if (ty) params.set("type", ty);
+    if (s && s !== "default") params.set("sort", s);
+    const qs = params.toString();
+    navigate(qs ? `/search?${qs}` : "/search");
+  }
 
   function submit(e: FormEvent) {
     e.preventDefault();
-    const kw = text.trim();
-    navigate(kw ? `/search?q=${encodeURIComponent(kw)}` : "/search");
+    push({ kw: text.trim() });
   }
 
   return (
@@ -35,6 +68,17 @@ export function SearchPage() {
         />
         <button type="submit" className="h-10 shrink-0 rounded-md brand-gradient px-5 text-sm font-medium text-white">{t("common.search", "搜索")}</button>
       </form>
+
+      <div className="border-y border-border/70 py-2">
+        <ProductToolbar
+          brand={brand}
+          onBrand={(b) => push({ brand: b })}
+          typeId={typeId}
+          onType={(id) => push({ type: id })}
+          sort={sort}
+          onSort={(s) => push({ sort: s })}
+        />
+      </div>
 
       {keyword ? (
         <p className="text-sm text-muted-foreground">

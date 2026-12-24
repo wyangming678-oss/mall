@@ -35,6 +35,8 @@ interface LogRow {
 }
 
 const STATUS_LABEL: Record<string, string> = { draft: "草稿", on: "在售", off: "已下架" };
+const DONE_LABEL: Record<"on" | "off" | "del", string> = { on: "已上架", off: "已下架", del: "已删除" };
+const VERB: Record<"on" | "off" | "del", string> = { on: "上架", off: "下架", del: "删除" };
 
 async function uploadImage(file: File, prefix: string): Promise<string> {
   const bytes = new Uint8Array(await file.arrayBuffer());
@@ -162,16 +164,117 @@ const TEMPLATE = [
   "帽子,,棒球帽,,同款帽可只填一行,T恤蓝,SKU-CAP-01,59.00,,100,草稿,",
 ].join("\n");
 
-function ImageCell({ imageKey }: { imageKey: string | null | undefined }) {
+function ImageCell({ imageKey, className = "size-9" }: { imageKey: string | null | undefined; className?: string }) {
   const url = useAssetUrl(imageKey ?? null);
   const [broken, setBroken] = useState(false);
   useEffect(() => setBroken(false), [url]);
   return (
-    <span className="grid size-9 shrink-0 place-items-center overflow-hidden rounded-lg border bg-muted">
+    <span className={`grid shrink-0 place-items-center overflow-hidden rounded-lg border bg-muted ${className}`}>
       {url && !broken
         ? <img src={url} alt="" className="size-full object-cover" onError={() => setBroken(true)} />
         : <span className="text-[10px] text-muted-foreground">无图</span>}
     </span>
+  );
+}
+
+// —— 投放位：首页 / 促销专区 ——
+// 楼层本身仍按目录顺序取货，勾选的商品由前台（catalog/pinned）提到对应页面最前。
+const PLACEMENT_OPTIONS = [
+  { key: "home", label: "首页推荐位", hint: "在首页商品楼层排最前" },
+  { key: "activity", label: "促销专区", hint: "在活动页商品楼层排最前" },
+] as const;
+
+const newSkuCode = () => `QK-${Date.now().toString(36).toUpperCase()}`;
+
+/** 概览图：列表封面（保存时作为 images[0]） */
+function CoverUploader({ value, onChange, onError }: {
+  value: string | null;
+  onChange: (key: string | null) => void;
+  onError: (msg: string) => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  async function pick(file: File) {
+    setBusy(true);
+    try { onChange(await uploadImage(file, "products")); }
+    catch (e) { onError(errText(e)); }
+    finally { setBusy(false); }
+  }
+  return (
+    <div className="flex flex-col gap-2">
+      <span className="text-sm font-medium">概览图（列表封面）</span>
+      <div className="flex items-start gap-3">
+        <ImageCell imageKey={value} className="size-24" />
+        <div className="flex flex-col gap-1">
+          <label className={`w-fit cursor-pointer text-sm text-primary underline ${busy ? "pointer-events-none opacity-60" : ""}`}>
+            {busy ? "上传中…" : value ? "更换概览图" : "上传概览图"}
+            <input type="file" accept="image/png,image/jpeg,image/webp" className="hidden"
+              onChange={(e) => { const f = e.target.files?.[0]; if (f) void pick(f); e.target.value = ""; }} />
+          </label>
+          {value && <button type="button" className="w-fit text-xs text-destructive underline" onClick={() => onChange(null)}>移除</button>}
+          <p className="text-xs text-muted-foreground">商品列表与详情页首图都用它，建议 1:1 方图</p>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** 商品图：详情页可滑动的图集（保存时接在概览图后面） */
+function GalleryUploader({ value, onChange, max = 8, onError, onPromote }: {
+  value: string[];
+  onChange: (keys: string[]) => void;
+  max?: number;
+  onError: (msg: string) => void;
+  onPromote?: (key: string) => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  async function pick(files: FileList) {
+    setBusy(true);
+    const keys = [...value];
+    try {
+      for (const f of Array.from(files)) {
+        if (keys.length >= max) break;
+        const key = await uploadImage(f, "products");
+        if (!keys.includes(key)) keys.push(key);
+      }
+      onChange(keys);
+    } catch (e) {
+      onChange(keys);
+      onError(errText(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <div className="flex flex-col gap-2">
+      <span className="text-sm font-medium">商品图（详情页滑动查看，最多 {max} 张）</span>
+      <div className="flex flex-wrap gap-2">
+        {value.map((k, i) => (
+          <span key={k} className="relative">
+            <ImageCell imageKey={k} className="size-16" />
+            {onPromote && (
+              <button
+                type="button" aria-label="设为首图" title="设为首图"
+                className="absolute -left-1.5 -top-1.5 grid size-4 place-items-center rounded-full bg-primary text-[10px] leading-none text-white"
+                onClick={() => onPromote(k)}
+              >★</button>
+            )}
+            <button
+              type="button" aria-label="移除商品图"
+              className="absolute -right-1.5 -top-1.5 grid size-4 place-items-center rounded-full bg-destructive text-[10px] leading-none text-white"
+              onClick={() => onChange(value.filter((_, j) => j !== i))}
+            >×</button>
+          </span>
+        ))}
+        {value.length < max && (
+          <label className={`grid size-16 cursor-pointer place-items-center border border-dashed text-center text-[11px] text-muted-foreground hover:border-primary hover:text-primary ${busy ? "pointer-events-none opacity-60" : ""}`}>
+            {busy ? "上传中…" : "+ 添加"}
+            <input type="file" multiple accept="image/png,image/jpeg,image/webp" className="hidden"
+              onChange={(e) => { if (e.target.files?.length) void pick(e.target.files); e.target.value = ""; }} />
+          </label>
+        )}
+      </div>
+      {!value.length && <p className="text-xs text-muted-foreground">可不上传：详情页只显示概览图</p>}
+    </div>
   );
 }
 
@@ -209,13 +312,14 @@ function ProductEditor({ productId, categories, onSaved, onCancel }: {  productI
   const [loading, setLoading] = useState(productId !== null);
   const [error, setError] = useState("");
   const [busy, run] = useBusy();
-  const [uploading, setUploading] = useState(false);
+  const [pages, setPages] = useState<string[]>([]);
 
   useEffect(() => {
     if (!productId) {
       setSkus([emptySku()]);
       setInst({ enabled: false, periods: [] });
       setExtraRest({});
+      setPages([]);
       return;
     }
     let alive = true;
@@ -228,7 +332,7 @@ function ProductEditor({ productId, categories, onSaved, onCancel }: {  productI
           brand: string | null; description: string; description_i18n: Record<string, string> | null;
           images: string[]; tags: string[]; status: string; sort_order: number;
           rating_avg: string | number | null; rating_count: number | null; sold_total: number | null;
-          extra: { installment?: InstallmentProductConfig } | null;
+          extra: { installment?: InstallmentProductConfig; pages?: string[] } | null;
         };
         setSpu({
           category_id: p.category_id, title: p.title,
@@ -246,8 +350,10 @@ function ProductEditor({ productId, categories, onSaved, onCancel }: {  productI
         const rawExtra = (p.extra ?? {}) as Record<string, unknown>;
         const restExtra: Record<string, unknown> = { ...rawExtra };
         delete restExtra.installment;
+        delete restExtra.pages;
         setExtraRest(restExtra);
         setInst((rawExtra.installment as InstallmentProductConfig) ?? { enabled: false, periods: [] });
+        setPages(Array.isArray(rawExtra.pages) ? (rawExtra.pages as string[]) : []);
         setSkus((r.skus ?? []).map((s) => {
           const m = (s.spec_name_i18n ?? null) as Record<string, string> | null;
           return {
@@ -285,7 +391,7 @@ function ProductEditor({ productId, categories, onSaved, onCancel }: {  productI
           description: spu.description || undefined,
           description_i18n: i18nMap({ en: spu.desc_en, ja: spu.desc_ja, ko: spu.desc_ko, es: spu.desc_es }),
           tags: spu.tagsText.split(/[,，]/).map((s) => s.trim()).filter(Boolean).slice(0, 10),
-          extra: { ...extraRest, installment: { enabled: inst.enabled && inst.periods.length > 0, periods: inst.periods } },
+          extra: { ...extraRest, installment: { enabled: inst.enabled && inst.periods.length > 0, periods: inst.periods }, ...(pages.length ? { pages } : {}) },
           images: spu.images.slice(0, 9),
           status: spu.status,
           sort_order: Number(spu.sort_order) || 0,
@@ -309,19 +415,6 @@ function ProductEditor({ productId, categories, onSaved, onCancel }: {  productI
         setError(errText(err));
       }
     });
-  }
-
-  async function onUpload(file: File) {
-    setUploading(true);
-    setError("");
-    try {
-      const key = await uploadImage(file, "products");
-      setSpu((s) => ({ ...s, images: [...s.images, key].slice(0, 9) }));
-    } catch (err) {
-      setError(errText(err));
-    } finally {
-      setUploading(false);
-    }
   }
 
   if (loading) return <p className="text-sm text-muted-foreground">商品加载中…</p>;
@@ -389,8 +482,8 @@ function ProductEditor({ productId, categories, onSaved, onCancel }: {  productI
               <p className="text-sm font-medium">前台展示数据</p>
               <div className="flex flex-wrap items-end gap-3">
                 <div className="flex flex-col gap-1">
-                  <Label htmlFor="pd-rating">评分（0–5）</Label>
-                  <Input id="pd-rating" className="w-24" type="number" min={0} max={5} step={0.01} placeholder="如 4.8" value={spu.rating_avg} onChange={(e) => setSpu({ ...spu, rating_avg: e.target.value })} />
+                  <Label htmlFor="pd-rating">评分（0–5 星，整数）</Label>
+                  <Input id="pd-rating" className="w-24" type="number" min={0} max={5} step={1} placeholder="如 5" value={spu.rating_avg} onChange={(e) => setSpu({ ...spu, rating_avg: e.target.value })} />
                 </div>
                 <div className="flex flex-col gap-1">
                   <Label htmlFor="pd-rating-count">评价数</Label>
@@ -475,30 +568,45 @@ function ProductEditor({ productId, categories, onSaved, onCancel }: {  productI
             </div>
           </div>
 
-          <div className="flex flex-col gap-2">
-            <div className="flex items-center gap-3">
-              <span className="text-sm font-medium">商品图（≤9 张，首图用于列表封面）</span>
-              <label className={`cursor-pointer text-sm text-primary underline ${uploading ? "pointer-events-none opacity-60" : ""}`}>
-                {uploading ? "上传中…" : "上传图片"}
-                <input
-                  type="file" accept="image/png,image/jpeg,image/webp" className="hidden"
-                  onChange={(e) => { const f = e.target.files?.[0]; if (f) void onUpload(f); e.target.value = ""; }}
-                />
-              </label>
-            </div>
-            <div className="flex flex-wrap gap-2">
-              {spu.images.map((k, i) => (
-                <span key={k} className="relative">
-                  <ImageCell imageKey={k} />
-                  <button
-                    type="button" aria-label="移除图片"
-                    className="absolute -right-1.5 -top-1.5 grid size-4 place-items-center rounded-full bg-destructive text-[10px] leading-none text-white"
-                    onClick={() => setSpu((s) => ({ ...s, images: s.images.filter((_, j) => j !== i) }))}
-                  >×</button>
-                </span>
+          <div className="grid gap-4 border-t pt-3 sm:grid-cols-2">
+            <CoverUploader
+              value={spu.images[0] ?? null}
+              onChange={(k) => setSpu((s) => ({
+                ...s,
+                images: k ? [k, ...s.images.filter((x) => x !== k)].slice(0, 9) : s.images.slice(1),
+              }))}
+              onError={setError}
+            />
+            <GalleryUploader
+              value={spu.images.slice(1)}
+              max={8}
+              onChange={(g) => setSpu((s) => ({ ...s, images: [...(s.images[0] ? [s.images[0]] : []), ...g].slice(0, 9) }))}
+              onError={setError}
+              onPromote={(k) => setSpu((s) => ({ ...s, images: [k, ...s.images.filter((x) => x !== k)].slice(0, 9) }))}
+            />
+            {spu.images.length > 1 && (
+              <p className="text-xs text-muted-foreground sm:col-span-2">
+                想把某张商品图设为概览图？点该图右上角的「★」即可。
+              </p>
+            )}
+          </div>
+
+          <div className="flex flex-col gap-2 border-t pt-3">
+            <span className="text-sm font-medium">放到首页 / 促销专区</span>
+            <div className="flex flex-wrap gap-x-5 gap-y-2">
+              {PLACEMENT_OPTIONS.map((o) => (
+                <label key={o.key} className="flex items-center gap-2 text-sm">
+                  <input
+                    type="checkbox" className="size-4 accent-primary"
+                    checked={pages.includes(o.key)}
+                    onChange={(e) => setPages((ps) => (e.target.checked ? [...ps, o.key] : ps.filter((p) => p !== o.key)))}
+                  />
+                  {o.label}
+                  <span className="text-xs text-muted-foreground">{o.hint}</span>
+                </label>
               ))}
-              {!spu.images.length && <span className="text-xs text-muted-foreground">暂无图片</span>}
             </div>
+            <p className="text-xs text-muted-foreground">分类页会按所选分类自动出现；这里的勾选只影响该页面楼层的排位。</p>
           </div>
 
           <div className="flex flex-col gap-2">
@@ -761,6 +869,207 @@ function LogsCard({ productFilter }: { productFilter: string | null }) {
   );
 }
 
+// —— 单件商品上传（一个表单建 1 个 SPU + 1 个 SKU，含概览图/商品图）——
+interface QuickForm {
+  title: string; subtitle: string; brand: string; category_id: string;
+  price: string; original: string; stock: string; sku_code: string;
+  description: string; status: "on" | "draft" | "off";
+  title_en: string; title_ja: string; title_ko: string; title_es: string;
+}
+
+function QuickUploadCard({ categories, onDone }: { categories: CategoryRow[]; onDone: () => void }) {
+  const { has } = useAdmin();
+  const canManage = has("product.manage");
+  const [form, setForm] = useState<QuickForm>(() => ({
+    title: "", subtitle: "", brand: "", category_id: "",
+    price: "", original: "", stock: "100", sku_code: newSkuCode(),
+    description: "", status: "on",
+    title_en: "", title_ja: "", title_ko: "", title_es: "",
+  }));
+  const [cover, setCover] = useState<string | null>(null);
+  const [gallery, setGallery] = useState<string[]>([]);
+  const [pages, setPages] = useState<string[]>([]);
+  const [openI18n, setOpenI18n] = useState(false);
+  const [busy, run] = useBusy();
+  const [error, setError] = useState("");
+  const [done, setDone] = useState("");
+
+  const set = (patch: Partial<QuickForm>) => { setError(""); setDone(""); setForm((f) => ({ ...f, ...patch })); };
+
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    setError(""); setDone("");
+    const title = form.title.trim();
+    const sku_code = form.sku_code.trim();
+    if (!title) return setError("请填写商品标题");
+    if (!form.category_id) return setError("请选择分类");
+    if (yuan2cents(form.price) === null) return setError("售价需为大于 0 的数字");
+    if (form.original && yuan2cents(form.original) === null) return setError("划线价格式不对");
+    if (!/^[A-Za-z0-9_-]{4,40}$/.test(sku_code)) return setError("SKU 编码需 4–40 位字母 / 数字 / - / _");
+    const stock = Number(form.stock);
+    if (!Number.isInteger(stock) || stock < 0 || stock > 999999) return setError("库存需为 0–999999 的整数");
+    if (!cover) return setError("请上传概览图（商品列表里显示的那张）");
+
+    await run(async () => {
+      try {
+        await call("admin/product/save", {
+          method: "POST", token: "admin", idem: newIdem(),
+          body: {
+            category_id: form.category_id,
+            title,
+            title_i18n: i18nMap({ en: form.title_en, ja: form.title_ja, ko: form.title_ko, es: form.title_es }),
+            subtitle: form.subtitle.trim() || undefined,
+            brand: form.brand.trim() || undefined,
+            description: form.description || undefined,
+            tags: [],
+            extra: pages.length ? { pages } : {},
+            images: [cover, ...gallery].slice(0, 9),
+            status: form.status,
+            sort_order: 0,
+            skus: [{
+              spec_name: "标准",
+              spec_name_i18n: {},
+              sku_code,
+              price_base: yuan2cents(form.price) ?? 0,
+              original_price_base: form.original ? yuan2cents(form.original) ?? undefined : undefined,
+              available_stock: stock,
+              status: "on",
+            }],
+          },
+        });
+        setDone(`已上传「${title}」`);
+        onDone();
+        const keep = { category_id: form.category_id, status: form.status, pages } as const;
+        setForm((f) => ({
+          title: "", subtitle: "", brand: "", category_id: keep.category_id,
+          price: "", original: "", stock: "100", sku_code: newSkuCode(),
+          description: "", status: keep.status,
+          title_en: "", title_ja: "", title_ko: "", title_es: "",
+        }));
+        setCover(null);
+        setGallery([]);
+      } catch (err) {
+        setError(errText(err));
+      }
+    });
+  }
+
+  if (!canManage) return null;
+
+  return (
+    <Card>
+      <CardHeader><CardTitle>单件商品上传</CardTitle></CardHeader>
+      <CardContent>
+        <form className="flex flex-col gap-4" onSubmit={submit}>
+          <p className="text-xs text-muted-foreground">
+            填完即上架一件商品：默认只有「标准」一个规格；需要多规格请先上传，再到「商品」列表点编辑补规格。
+          </p>
+
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div className="flex flex-col gap-1">
+              <Label htmlFor="qu-title">标题 *</Label>
+              <Input id="qu-title" required maxLength={200} value={form.title} onChange={(e) => set({ title: e.target.value })} placeholder="如 无线蓝牙耳机" />
+            </div>
+            <div className="flex flex-col gap-1">
+              <Label htmlFor="qu-sub">副标题</Label>
+              <Input id="qu-sub" maxLength={200} value={form.subtitle} onChange={(e) => set({ subtitle: e.target.value })} placeholder="选填，一句话卖点" />
+            </div>
+            <div className="flex flex-col gap-1">
+              <Label htmlFor="qu-cat">分类 *</Label>
+              <select id="qu-cat" required className="h-9 rounded-md border bg-background px-2 text-sm" value={form.category_id} onChange={(e) => set({ category_id: e.target.value })}>
+                <option value="" disabled>选择分类</option>
+                {categories.map((c) => (
+                  <option key={c.id} value={c.id}>{c.parent_id ? "— " : ""}{c.name}{c.status === "off" ? "（隐藏）" : ""}</option>
+                ))}
+              </select>
+            </div>
+            <div className="flex flex-col gap-1">
+              <Label htmlFor="qu-brand">品牌</Label>
+              <Input id="qu-brand" maxLength={40} value={form.brand} onChange={(e) => set({ brand: e.target.value })} placeholder="选填" />
+            </div>
+          </div>
+
+          <div className="flex flex-col gap-2 border-t pt-3">
+            <span className="text-sm font-medium">价格与库存</span>
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              <div className="flex flex-col gap-1">
+                <Label htmlFor="qu-price">{`售价（${baseUnit()}）*`}</Label>
+                <Input id="qu-price" required inputMode="decimal" value={form.price} onChange={(e) => set({ price: e.target.value })} placeholder="129.00" />
+              </div>
+              <div className="flex flex-col gap-1">
+                <Label htmlFor="qu-original">划线价</Label>
+                <Input id="qu-original" inputMode="decimal" value={form.original} onChange={(e) => set({ original: e.target.value })} placeholder="选填" />
+              </div>
+              <div className="flex flex-col gap-1">
+                <Label htmlFor="qu-stock">可售库存 *</Label>
+                <Input id="qu-stock" required inputMode="numeric" value={form.stock} onChange={(e) => set({ stock: e.target.value })} />
+              </div>
+              <div className="flex flex-col gap-1">
+                <Label htmlFor="qu-sku">SKU 编码 *</Label>
+                <Input id="qu-sku" required maxLength={40} value={form.sku_code} onChange={(e) => set({ sku_code: e.target.value })} className="font-mono" />
+              </div>
+            </div>
+            <p className="text-xs text-muted-foreground">SKU 编码是唯一键，重复会被后端拒绝；已自动生成一个，可改成自己的货号。</p>
+          </div>
+
+          <div className="flex flex-col gap-1">
+            <Label htmlFor="qu-desc">图文详情</Label>
+            <textarea id="qu-desc" maxLength={5000} rows={4} className="rounded-md border bg-background px-3 py-2 text-sm" value={form.description} onChange={(e) => set({ description: e.target.value })} placeholder="选填，纯文本，空行分段" />
+            <button type="button" className="w-fit text-xs text-primary underline" onClick={() => setOpenI18n((v) => !v)}>
+              {openI18n ? "收起多语言标题" : "展开多语言标题"}（选填，留空自动显示中文）
+            </button>
+            {openI18n && (
+              <div className="mt-1 grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+                <Input aria-label="英文标题" maxLength={200} value={form.title_en} onChange={(e) => set({ title_en: e.target.value })} placeholder="English" />
+                <Input aria-label="日文标题" maxLength={200} value={form.title_ja} onChange={(e) => set({ title_ja: e.target.value })} placeholder="日本語" />
+                <Input aria-label="韩文标题" maxLength={200} value={form.title_ko} onChange={(e) => set({ title_ko: e.target.value })} placeholder="한국어" />
+                <Input aria-label="西语标题" maxLength={200} value={form.title_es} onChange={(e) => set({ title_es: e.target.value })} placeholder="Español" />
+              </div>
+            )}
+          </div>
+
+          <div className="grid gap-4 border-t pt-3 sm:grid-cols-2">
+            <CoverUploader value={cover} onChange={(k) => { setError(""); setDone(""); setCover(k); }} onError={setError} />
+            <GalleryUploader value={gallery} onChange={setGallery} max={8} onError={setError} />
+          </div>
+
+          <div className="flex flex-col gap-2 border-t pt-3">
+            <span className="text-sm font-medium">放到页面</span>
+            <div className="flex flex-wrap gap-x-5 gap-y-2">
+              {PLACEMENT_OPTIONS.map((o) => (
+                <label key={o.key} className="flex items-center gap-2 text-sm">
+                  <input
+                    type="checkbox" className="size-4 accent-primary"
+                    checked={pages.includes(o.key)}
+                    onChange={(e) => setPages((ps) => (e.target.checked ? [...ps, o.key] : ps.filter((p) => p !== o.key)))}
+                  />
+                  {o.label}
+                  <span className="text-xs text-muted-foreground">{o.hint}</span>
+                </label>
+              ))}
+            </div>
+            <p className="text-xs text-muted-foreground">分类页会按上面的分类自动出现；这里只决定要不要在该页楼层里置顶。</p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="flex flex-col gap-1">
+              <Label htmlFor="qu-status">上传后状态</Label>
+              <select id="qu-status" className="h-9 rounded-md border bg-background px-2 text-sm" value={form.status} onChange={(e) => set({ status: e.target.value as QuickForm["status"] })}>
+                <option value="on">直接上架</option>
+                <option value="draft">先存草稿</option>
+              </select>
+            </div>
+            <Button className="self-end" disabled={busy}>{busy ? "上传中…" : "上传并上架"}</Button>
+          </div>
+
+          {error && <p className="text-sm text-destructive">{error}</p>}
+          {done && <p className="text-sm text-primary">{done}，已在商品列表中。</p>}
+        </form>
+      </CardContent>
+    </Card>
+  );
+}
+
 // —— 批量导入（CSV 固定模板 → 浏览器解析 → admin/product/bulk 以 SKU 编码为键 upsert；不处理图片）——
 function BulkImportCard({ categories, onDone }: { categories: CategoryRow[]; onDone: () => void }) {
   const { has } = useAdmin();
@@ -912,9 +1221,10 @@ export default function ProductsPage() {
   const [categories, setCategories] = useState<CategoryRow[]>([]);
   const [editing, setEditing] = useState<string | null | "new">(null);
   const [logsSku, setLogsSku] = useState<string | null>(null);
+  const [notice, setNotice] = useState("");
 
   // 改筛选条件时回到第一页，避免停在旧页码上看不到匹配结果
-  const applyFilters = (patch: Partial<typeof filters>) => { setFilters((f) => ({ ...f, ...patch })); setOffset(0); };
+  const applyFilters = (patch: Partial<typeof filters>) => { setFilters((f) => ({ ...f, ...patch })); setOffset(0); setNotice(""); };
 
   useEffect(() => {
     call<{ items: CategoryRow[] }>("admin/categories", { token: "admin" })
@@ -940,16 +1250,22 @@ export default function ProductsPage() {
     return () => { alive = false; };
   }, [tab, filters, offset, tick]);
 
-  async function setStatus(id: string, action: "on" | "off" | "del") {
+  async function setStatus(id: string, action: "on" | "off" | "del", title: string) {
     try {
       if (action === "on") {
         await call("admin/product/status", { method: "POST", token: "admin", idem: newIdem(), body: { product_id: id, action } });
       } else {
         await riskyPost("admin/product/status", { product_id: id, action }, action === "del" ? "删除商品" : "下架商品");
       }
+      // 必须回显标题：列表会立刻刷新，没有这行字就分不清「点成功了」和「弹窗没确认」。
+      setNotice(`${DONE_LABEL[action]}：${title}`);
       setTick((t) => t + 1);
     } catch (e) {
-      if (e instanceof ApiError && e.code === "confirm_required") return;
+      if (e instanceof ApiError && e.code === "confirm_required") {
+        setNotice(`已取消，未${VERB[action]}：${title}`);
+        return;
+      }
+      setNotice(`操作失败：${title}`);
       window.alert(errText(e));
     }
   }
@@ -974,7 +1290,7 @@ export default function ProductsPage() {
     <div className="flex flex-col gap-4">
       <PageTitle title="商品管理" desc="商品/分类/库存流水（文档C PR1–PR4；权限点 product.read / product.manage / stock.adjust）" />
       <div className="flex gap-2 text-sm">
-        {([["products", "商品"], ["categories", "分类"], ["bulk", "批量导入"], ["logs", "库存流水"]] as const).map(([k, label]) => (
+        {([["products", "商品"], ["categories", "分类"], ["bulk", "商品导入"], ["logs", "库存流水"]] as const).map(([k, label]) => (
           <button key={k} type="button" onClick={() => setTab(k)} className={"rounded-md border px-4 py-1 transition " + (tab === k ? "border-primary bg-primary text-primary-foreground" : "bg-card hover:border-primary")}>{label}</button>
         ))}
       </div>
@@ -1002,6 +1318,8 @@ export default function ProductsPage() {
             <Button variant="outline" onClick={() => { setOffset(0); setTick((t) => t + 1); }}>查询</Button>
             {has("product.manage") && <Button className="ml-auto" onClick={() => setEditing("new")}>新建商品</Button>}
           </Toolbar>
+
+          {notice && <p role="status" className="text-sm text-muted-foreground">{notice}</p>}
 
           <div className="overflow-x-auto rounded-lg border">
             <Table>
@@ -1031,9 +1349,9 @@ export default function ProductsPage() {
                       {has("product.manage") && (
                         <span className="flex items-center gap-1">
                           <Button size="sm" variant="ghost" onClick={() => setEditing(p.id)}>编辑</Button>
-                          {p.status !== "on" && <Button size="sm" variant="outline" onClick={() => void setStatus(p.id, "on")}>上架</Button>}
-                          {p.status === "on" && <Button size="sm" variant="outline" onClick={() => void setStatus(p.id, "off")}>下架</Button>}
-                          {p.status !== "draft" && <Button size="sm" variant="ghost" className="text-destructive" onClick={() => void setStatus(p.id, "del")}>删除</Button>}
+                          {p.status !== "on" && <Button size="sm" variant="outline" onClick={() => void setStatus(p.id, "on", p.title)}>上架</Button>}
+                          {p.status === "on" && <Button size="sm" variant="outline" onClick={() => void setStatus(p.id, "off", p.title)}>下架</Button>}
+                          {p.status !== "draft" && <Button size="sm" variant="ghost" className="text-destructive" onClick={() => void setStatus(p.id, "del", p.title)}>删除</Button>}
                         </span>
                       )}
                     </TableCell>
@@ -1055,7 +1373,12 @@ export default function ProductsPage() {
       )}
 
       {tab === "categories" && <CategoriesCard categories={categories} onChanged={() => setTick((t) => t + 1)} />}
-      {tab === "bulk" && <BulkImportCard categories={categories} onDone={() => setTick((t) => t + 1)} />}
+      {tab === "bulk" && (
+        <div className="flex flex-col gap-4">
+          <QuickUploadCard categories={categories} onDone={() => setTick((t) => t + 1)} />
+          <BulkImportCard categories={categories} onDone={() => setTick((t) => t + 1)} />
+        </div>
+      )}
       {tab === "logs" && (
         <>
           <Toolbar>

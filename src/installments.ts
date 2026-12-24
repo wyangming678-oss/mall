@@ -118,9 +118,13 @@ export interface InstallmentSettleResult {
   transfer_reference?: string;
 }
 
-// 与函数侧 INSTALLMENT_PERIODS / DEPOSIT_RATIO 完全一致（唯一真源在 functions/installments.mjs，改一处要同步这里）
+// 与函数侧 INSTALLMENT_PERIODS / depositRatioFor 完全一致（唯一真源在 functions/installments.mjs，改一处要同步这里）
 export const INSTALLMENT_PERIODS = [2, 3, 6, 9, 12];
 export const DEPOSIT_RATIO = 30;
+/** 首付比例分档：12 期 20%，其余期数 30%（与函数侧同口径） */
+export function depositRatioFor(n: number): number {
+  return n === 12 ? 20 : DEPOSIT_RATIO;
+}
 
 /** 多商品同单：买家可选期数 = 各商品可选期数交集（与函数 intersectPeriods 同判据） */
 export function intersectPeriods(configs: InstallmentProductConfig[]): number[] {
@@ -144,7 +148,7 @@ export interface SchedulePreview {
 export function previewSchedule(totalBase: number, n: number): SchedulePreview | null {
   const P = Math.max(0, Math.round(Number(totalBase) || 0));
   if (!INSTALLMENT_PERIODS.includes(n)) return null;
-  const depositBase = Math.round((P * DEPOSIT_RATIO) / 100);
+  const depositBase = Math.round((P * depositRatioFor(n)) / 100);
   const tailTotal = P - depositBase;
   const m = n - 1;
   const each = m > 0 ? Math.floor(tailTotal / m) : 0;

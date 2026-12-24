@@ -2,8 +2,9 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ApiError, call, newIdem, tokenStore } from "./api";
 import { announceCatalogChange } from "./catalog";
-import { setBaseCurrency } from "./const";
+import { setBaseCurrency, setDisplayCurrency } from "./const";
 import { MESSAGES, setTextResolver } from "./i18n";
+import { setBaseTitle } from "./seo";
 
 export interface ThemeConfig {
   primary: string;
@@ -14,7 +15,7 @@ export interface ThemeConfig {
   font: "sans" | "serif" | "display";
 }
 export interface NavItem { label: string; label_i18n?: Record<string, string> | null; target: string; visible: boolean }
-export interface HomeModuleItem { title: string | null; image_key: string | null; link: string | null; enabled: boolean }
+export interface HomeModuleItem { title: string | null; title_i18n?: Record<string, string> | null; image_key: string | null; link: string | null; enabled: boolean }
 export interface HomeModule { module: string; enabled: boolean; sort: number; title: string | null; title_i18n?: Record<string, string> | null; items: HomeModuleItem[] }
 /** 海报位（开屏/每日弹窗）：enabled=false 时前台完全不渲染 */
 export interface Poster { enabled: boolean; image_key: string | null; link: string | null; once_per_day?: boolean }
@@ -108,17 +109,27 @@ export interface SiteConfig {
   nav: NavItem[];
   home_modules: HomeModule[];
   pay_channels: PayChannelsConfig;
-  /** 站点本位币（记账币种）：base=ISO 码，由后台 AN4 配置。前端据此解析记账金额的展示符号，不假设任何币种 */
-  currency?: { base: string };
+  /** 站点本位币（记账币种）+ 前台展示币种：两者都由后台「币种与汇率」配置。记账金额一律存本位币分，展示时按展示币种汇率换算 */
+  currency?: { base: string; display?: string; auto_rate?: boolean };
   /** 新用户默认 语言：zh/en/ja/ko/es，由后台装修页配置 */
   default_lang?: string;
   service: { auto_reply: string; auto_reply_i18n?: Record<string, string> | null; working_hours: string; offline_notice: string; contact: string; guest_chat_open?: boolean; guest_ip_limit?: number };
-  switches: { register_open: boolean; order_open: boolean; maintenance: boolean; vip_coupon_stack?: boolean; invite_reward_trigger?: "register" | "first_order"; coins?: boolean; installment?: boolean };
+  switches: { register_open: boolean; order_open: boolean; maintenance: boolean; vip_coupon_stack?: boolean; invite_reward_trigger?: "register" | "first_order"; coins?: boolean; installment?: boolean; home_announce?: boolean; kyc?: boolean; distribution?: boolean };
   invite_rules: InviteRulesConfig;
+  /** 金币规则（函数侧发放时读时补齐；会员分档缺省视为关闭，前端只展示已开启的权益） */
+  coin_rules?: {
+    checkin?: { member?: { enabled?: boolean; multiplier_bp?: number } };
+    order_reward?: { enabled?: boolean; rate_bp?: number; member?: { enabled?: boolean; rate_bp?: number } };
+    invite_order_reward?: { enabled?: boolean; rate_bp?: number; member_only?: boolean };
+  };
+  /** 每周会员券包（site_config 整键；缺省=关闭） */
+  vip_weekly?: { enabled: boolean; coupon_template_ids: string[] };
   second_floor?: SecondFloorConfig;
   pages?: Record<string, StaticPage>;
   /** 余额提现门槛（文档O，site_config 整键，零迁移）：金额单位为分（本位币）；缺省=关闭 */
   withdraw?: { enabled: boolean; min_amount_base: number; max_amount_base: number; daily_limit: number };
+  /** 实名认证参数（文档U，site_config 整键，零迁移）：缺省由函数侧补齐；总开关在 switches.kyc */
+  kyc?: { submit_limit: number; reject_retain_days: number };
 }
 /** A5 静态内容页（site_config "pages"；正文为纯文本，前端按行渲染，不解析 HTML） */
 export interface StaticPage {
@@ -134,7 +145,7 @@ export interface UserInfo {
   language: string; currency_code: string; balance: number; invite_code: string;
   status: string; created_at: string;
 }
-export interface CurrencyItem { code: string; symbol: string; name_i18n: Record<string, string>; rate_scaled: number; status: string }
+export interface CurrencyItem { code: string; symbol: string; name_i18n: Record<string, string>; rate_scaled: number; status: string; updated_at?: string | null }
 /** 公告（文档A §27；banner/popup 走首页投放，user/vip 走消息中心） */
 export interface AnnouncementItem {
   announcement_id: string;
@@ -155,6 +166,10 @@ interface BootstrapResult {
   campaign: CampaignView;
   second_floor: SecondFloorView;
   currencies: CurrencyItem[];
+  /** 服务端解析后的界面语言（显式选择 → 账号偏好 → 后台默认） */
+  lang?: string;
+  /** 后台覆盖词条（站内文案覆盖层，随首包下发） */
+  strings?: Record<string, string>;
   config_version: string;
   /** 商品/分类/SKU 指纹；缺失表示函数侧读失败，前端保持当前目录不动 */
   catalog_version?: string | null;
@@ -224,31 +239,36 @@ function applyTheme(config: SiteConfig | null, campaign?: CampaignView | null) {
   const theme = campaign?.theme ?? config.theme;
   const vars = themeVars(theme);
   for (const [k, v] of Object.entries(vars)) root.style.setProperty(k, v);
-  document.title = brand.site_name;
+  setBaseTitle(brand.site_name);
 }
 
-/** 记账本位币解析：config.currency.base → 命中币种表的符号；币种未开通时符号回落币种码 */
-function applyBaseCurrency(config: SiteConfig, currencies: CurrencyItem[]) {
+/**
+ * 金额展示币种解析：
+ * - 本位币 base → 记账符号（后台/计价基准用 formatBase）
+ * - 展示币种：访客取站点 currency.display；已登录用户取账号币种（已下架则回落本位币，与后端 getCurrencyOrBase 同口径）
+ */
+function applyMoneyView(config: SiteConfig, currencies: CurrencyItem[], me: BootstrapResult["me"]) {
   const base = config.currency?.base ?? "";
-  const hit = base ? currencies.find((c) => c.code === base) : null;
-  setBaseCurrency(base, hit?.symbol ?? base);
+  const baseHit = base ? currencies.find((c) => c.code === base) ?? null : null;
+  setBaseCurrency(base, baseHit?.symbol ?? base);
+
+  const on = (code: string) => (code ? currencies.find((c) => c.code === code && c.status === "on") ?? null : null);
+  const display = config.currency?.display || base;
+  const account = me?.type === "user" ? me.currency_code : "";
+  const view = me?.type === "user" ? (on(account) ?? baseHit) : (on(display) ?? baseHit);
+  setDisplayCurrency(view?.code ?? base, view?.symbol ?? baseHit?.symbol ?? base, Number(view?.rate_scaled ?? 1_000_000));
 }
 
 export function SiteProvider({ children }: { children: ReactNode }) {
   const [state, setState] = useState<{ data: BootstrapResult | null; failed: boolean }>({ data: null, failed: false });
-  const [lang, setLangState] = useState(() => localStorage.getItem("mall.lang") || "");
+  // 本机显式选择（localStorage）；没选过就由服务端解析（账号偏好 → 后台默认语言），
+  // 首包已按该语言返回公告/词条，不再「先拿默认语言再请求第二遍」。
+  const [langChoice, setLangState] = useState(() => localStorage.getItem("mall.lang") || "");
+  const [servedLang, setServedLang] = useState("");
+  const lang = langChoice || servedLang || "zh";
   const [strings, setStrings] = useState<Record<string, string>>({});
   const versionRef = useRef<string>("");
   const catalogRef = useRef<string>("");
-  const langSeededRef = useRef<boolean>(Boolean(localStorage.getItem("mall.lang")));
-
-  // 等 bootstrap 返回 config 后，如果用户没选过语言，用后台配置的默认值
-  useEffect(() => {
-    if (!lang && state.data?.config?.default_lang) {
-      const def = state.data.config.default_lang;
-      setLangState(def);
-    }
-  }, [lang, state.data?.config?.default_lang]);
 
   /** 目录指纹变化 → 广播，让已打开的分类/商品/品牌列表自己重取（后台上架无需刷新页面） */
   const noteCatalog = useCallback((v?: string | null) => {
@@ -257,33 +277,32 @@ export function SiteProvider({ children }: { children: ReactNode }) {
     catalogRef.current = v;
   }, []);
 
-  // 公告等随语言取词，切换语言时重新拉一次 bootstrap
+  // 公告/词条随语言取词，切换语言时重新拉一次 bootstrap（首包同时下发音条覆盖）
   const refresh = useCallback(async () => {
     try {
-      const data = await call<BootstrapResult>("site/bootstrap", { token: "user", query: { lang } });
+      const data = await call<BootstrapResult>("site/bootstrap", { token: "user", query: { lang: langChoice } });
       versionRef.current = data.config_version;
       noteCatalog(data.catalog_version);
       applyTheme(data.config, data.campaign);
-      applyBaseCurrency(data.config, data.currencies ?? []);
+      applyMoneyView(data.config, data.currencies ?? [], data.me);
+      if (data.lang) setServedLang(data.lang);
+      if (data.strings) setStrings(data.strings);
       setState({ data, failed: false });
-      // 账号语言种子：本机未主动选过语言时，以账号偏好为准（不写 localStorage，保持跟随账号）
-      if (!langSeededRef.current && data.me?.type === "user" && data.me.language) {
-        langSeededRef.current = true;
-        if (data.me.language !== lang) setLangState(data.me.language);
-      }
     } catch (e) {
       if (e instanceof ApiError && e.code === "account_disabled") {
         tokenStore.user.set(null);
-        const data = await call<BootstrapResult>("site/bootstrap", { query: { lang } });
+        const data = await call<BootstrapResult>("site/bootstrap", { query: { lang: langChoice } });
         applyTheme(data.config, data.campaign);
-        applyBaseCurrency(data.config, data.currencies ?? []);
+        applyMoneyView(data.config, data.currencies ?? [], data.me);
         noteCatalog(data.catalog_version);
+        if (data.lang) setServedLang(data.lang);
+        if (data.strings) setStrings(data.strings);
         setState({ data, failed: false });
         return;
       }
       setState((prev) => ({ data: prev.data, failed: true }));
     }
-  }, [lang, noteCatalog]);
+  }, [langChoice, noteCatalog]);
 
   useEffect(() => {
     void refresh();
@@ -298,12 +317,6 @@ export function SiteProvider({ children }: { children: ReactNode }) {
       document.removeEventListener("visibilitychange", onVisible);
     };
   }, [refresh]);
-
-  useEffect(() => {
-    call<{ lang: string; strings: Record<string, string> }>("site/strings", { query: { lang } })
-      .then((r) => setStrings(r.strings))
-      .catch(() => setStrings({}));
-  }, [lang]);
 
   useEffect(() => {
     document.documentElement.lang = HTML_LANG[lang] ?? lang;

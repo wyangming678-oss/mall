@@ -19,6 +19,9 @@ import OrdersPage from "./pages/Orders";
 import ProofsPage from "./pages/Proofs";
 import RefundsPage from "./pages/Refunds";
 import WithdrawsPage from "./pages/Withdraws";
+import KycPage from "./pages/Kyc";
+import DistributionPage from "./pages/Distribution";
+import ShopsPage from "./pages/Shops";
 import InvoicesPage from "./pages/Invoices";
 import CouponsPage from "./pages/Coupons";
 import VipPage from "./pages/Vip";
@@ -60,7 +63,13 @@ const SECTIONS: MenuSection[] = [
       { to: "/admin/users", label: "用户管理", perm: "user.read" },
       { to: "/admin/vip", label: "VIP 会员", perm: "vip.manage" },
       { to: "/admin/invites", label: "邀请返利", perm: "invite.read" },
+      { to: "/admin/kycs", label: "实名认证", perm: "kyc.review" },
+      { to: "/admin/distribution", label: "分销返佣", perm: "distribution.manage" },
     ],
+  },
+  {
+    label: "店铺",
+    items: [{ to: "/admin/shops", label: "店铺代发", perm: "shop.manage" }],
   },
   { label: "客服", items: [{ to: "/admin/support", label: "客服工作台", perm: "chat.handle" }] },
   {
@@ -398,6 +407,9 @@ function Shell() {
       case "/admin/proofs": return <ProofsPage />;
       case "/admin/refunds": return <RefundsPage />;
       case "/admin/withdraws": return <WithdrawsPage />;
+      case "/admin/kycs": return <KycPage />;
+      case "/admin/distribution": return <DistributionPage />;
+      case "/admin/shops": return <ShopsPage />;
       case "/admin/invoices": return <InvoicesPage />;
       case "/admin/coupons": return <CouponsPage />;
       case "/admin/coins": return <CoinAdminPage />;

@@ -28,6 +28,8 @@ export const TASK_LABELS = {
   T7: "公告到期下线",
   T8: "审核位超时释放",
   T9: "邀请奖励结算",
+  // 后台任务表按本字典出行；T10 只报「上批发了几张」，存量列没有可预计算的欠账，显示 —
+  T10: "会员每周券包",
 };
 
 // 计数走 GET+limit(1)：Sites 网关不为 HEAD 计数回传 Content-Range（见 validate.countRows）
@@ -70,22 +72,29 @@ export async function adminStats(supabase, request) {
     currency[code] = (currency[code] ?? 0) + Number(r.amount_currency ?? 0);
   }
 
-  const funnel = [];
-  for (const status of ORDER_STATUS) {
-    funnel.push({ status, count: await countWhere(supabase, "orders", (q) => q.eq("status_order", status)) });
-  }
+  const funnel = await Promise.all(ORDER_STATUS.map(async (status) => ({
+    status, count: await countWhere(supabase, "orders", (q) => q.eq("status_order", status)),
+  })));
 
   // review_status 存小写（payments.mjs 统一写 pending/approved/rejected）
-  const proofs = await countWhere(supabase, "payment_proofs", (q) => q.eq("review_status", "pending"));
-  const refundsOpen = await countWhere(supabase, "refunds", (q) => q.in("status", ["PENDING", "APPROVED", "PROCESSING"]));
-  const chatWaiting = await countWhere(supabase, "chat_sessions", (q) => q.eq("status", "waiting"));
-  const chatActive = await countWhere(supabase, "chat_sessions", (q) => q.eq("status", "active"));
-  const invitePending = await countWhere(supabase, "invite_rewards", (q) => q.eq("status", "PENDING"));
-
-  const { data: lowSkus } = await supabase.from("product_skus")
-    .select("id,product_id,sku_code,spec_name,available_stock")
-    .eq("status", "on").is("deleted_at", null).lte("available_stock", LOW_STOCK_THRESHOLD)
-    .order("available_stock", { ascending: true }).limit(STOCK_SCAN_MAX);
+  // 概览页原来 14 次计数串行，跨区部署后每个 RTT 都算进首屏；这些计数互不依赖，一次并发发完。
+  const [proofs, refundsOpen, chatWaiting, chatActive, invitePending, lowStock, users, productsOnSale, couponsUnused, ordersAll] =
+    await Promise.all([
+      countWhere(supabase, "payment_proofs", (q) => q.eq("review_status", "pending")),
+      countWhere(supabase, "refunds", (q) => q.in("status", ["PENDING", "APPROVED", "PROCESSING"])),
+      countWhere(supabase, "chat_sessions", (q) => q.eq("status", "waiting")),
+      countWhere(supabase, "chat_sessions", (q) => q.eq("status", "active")),
+      countWhere(supabase, "invite_rewards", (q) => q.eq("status", "PENDING")),
+      supabase.from("product_skus")
+        .select("id,product_id,sku_code,spec_name,available_stock")
+        .eq("status", "on").is("deleted_at", null).lte("available_stock", LOW_STOCK_THRESHOLD)
+        .order("available_stock", { ascending: true }).limit(STOCK_SCAN_MAX),
+      countWhere(supabase, "users", (q) => q.is("deleted_at", null)),
+      countWhere(supabase, "products", (q) => q.eq("status", "on").is("deleted_at", null)),
+      countWhere(supabase, "user_coupons", (q) => q.eq("status", "UNUSED")),
+      countWhere(supabase, "orders", (q) => q),
+    ]);
+  const { data: lowSkus } = lowStock;
   const productIds = [...new Set((lowSkus ?? []).map((s) => s.product_id))];
   const { data: titles } = productIds.length
     ? await supabase.from("products").select("id,title").in("id", productIds)
@@ -120,10 +129,10 @@ export async function adminStats(supabase, request) {
       })),
     },
     totals: {
-      users: await countWhere(supabase, "users", (q) => q.is("deleted_at", null)),
-      products_on_sale: await countWhere(supabase, "products", (q) => q.eq("status", "on").is("deleted_at", null)),
-      coupons_unused: await countWhere(supabase, "user_coupons", (q) => q.eq("status", "UNUSED")),
-      orders_all: await countWhere(supabase, "orders", (q) => q),
+      users,
+      products_on_sale: productsOnSale,
+      coupons_unused: couponsUnused,
+      orders_all: ordersAll,
     },
   };
 }
@@ -154,27 +163,29 @@ export async function tasksHealth(supabase, request) {
     .select("config_value,updated_at").eq("config_key", TASK_HEALTH_KEY).maybeSingle();
   const last = stored?.config_value ?? null;
 
-  const backlog = {
-    T1: await countWhere(supabase, "orders", (q) => q.eq("status_order", "PENDING_PAYMENT")
+  // 任务健康页同 adminStats：各 backlog 互不依赖，并发计数，返回后组装
+  const [t1, t2, t4, t5, t6, t7, t8, t9, frozen, pendingPay, refundingOrders, liveRefunds] = await Promise.all([
+    countWhere(supabase, "orders", (q) => q.eq("status_order", "PENDING_PAYMENT")
       .neq("status_payment", "PENDING_REVIEW").lte("payment_deadline", now)),
-    T2: await countWhere(supabase, "orders", (q) => q.eq("status_order", "SHIPPED")
+    countWhere(supabase, "orders", (q) => q.eq("status_order", "SHIPPED")
       .eq("status_shipping", "SHIPPED").lte("shipped_at", new Date(nowMs - AUTO_CONFIRM_DAYS * DAY_MS).toISOString())),
-    T4: await countWhere(supabase, "user_coupons", (q) => q.eq("status", "UNUSED").lte("expire_at", now)),
-    T5: await countWhere(supabase, "refunds", (q) => q.in("status", ["APPROVED", "PROCESSING"])
+    countWhere(supabase, "user_coupons", (q) => q.eq("status", "UNUSED").lte("expire_at", now)),
+    countWhere(supabase, "refunds", (q) => q.in("status", ["APPROVED", "PROCESSING"])
       .lte("updated_at", new Date(nowMs - REFUND_RESIDUAL_MS).toISOString())),
-    T6: await countWhere(supabase, "user_vips", (q) => q.eq("status", "active").lte("expire_at", now)),
-    T7: await countWhere(supabase, "announcements", (q) => q.eq("status", "published").lte("expire_at", now)),
-    T8: await countWhere(supabase, "proof_review_slot", (q) => q.is("released_at", null)
+    countWhere(supabase, "user_vips", (q) => q.eq("status", "active").lte("expire_at", now)),
+    countWhere(supabase, "announcements", (q) => q.eq("status", "published").lte("expire_at", now)),
+    countWhere(supabase, "proof_review_slot", (q) => q.is("released_at", null)
       .lte("reserved_at", new Date(nowMs - REVIEW_SLOT_TTL_MS).toISOString())),
-    T9: await countWhere(supabase, "invite_rewards", (q) => q.eq("status", "PENDING")),
-  };
-  // T3 的存量 = 已取消订单仍留有冻结库存
-  const frozen = await countWhere(supabase, "product_skus", (q) => q.gt("frozen_stock", 0));
-  const pendingPay = await countWhere(supabase, "orders", (q) => q.eq("status_order", "PENDING_PAYMENT"));
-  backlog.T3 = pendingPay === 0 ? frozen : 0;
+    countWhere(supabase, "invite_rewards", (q) => q.eq("status", "PENDING")),
+    countWhere(supabase, "product_skus", (q) => q.gt("frozen_stock", 0)),
+    countWhere(supabase, "orders", (q) => q.eq("status_order", "PENDING_PAYMENT")),
+    countWhere(supabase, "orders", (q) => q.eq("status_order", "REFUNDING")),
+    countWhere(supabase, "refunds", (q) => q.in("status", ["PENDING", "APPROVED", "PROCESSING"])),
+  ]);
 
-  const refundingOrders = await countWhere(supabase, "orders", (q) => q.eq("status_order", "REFUNDING"));
-  const liveRefunds = await countWhere(supabase, "refunds", (q) => q.in("status", ["PENDING", "APPROVED", "PROCESSING"]));
+  const backlog = { T1: t1, T2: t2, T4: t4, T5: t5, T6: t6, T7: t7, T8: t8, T9: t9 };
+  // T3 的存量 = 已取消订单仍留有冻结库存
+  backlog.T3 = pendingPay === 0 ? frozen : 0;
 
   return {
     server_time: now,
