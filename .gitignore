@@ -16,3 +16,13 @@ _scratch/
 
 .vercel
 .env*
+
+# 安卓签名材料：密钥库与口令绝不入库（证书指纹本身是公开的，assetlinks.json 要提交）
+android/*.keystore
+android/*.jks
+android/signing.txt
+android/twa/.gradle/
+android/twa/build/
+android/twa/app/build/
+android/twa/local.properties
+android/twa/app/debug.keystore

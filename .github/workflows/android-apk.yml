@@ -1,0 +1,117 @@
+# 安卓 TWA 安装包出包：签名用的 keystore 不进仓库，从 Secrets 还原成临时文件。
+# 只构建 android/twa，不碰前端产物——壳包加载的是线上域名，前端发版不需要重出 APK。
+# 手动触发；「publish_release」勾上才发到 GitHub Release（公开仓库，链接可直接下）。
+name: android-apk
+
+on:
+  workflow_dispatch:
+    inputs:
+      version_code:
+        description: versionCode（整数，覆盖安装靠它，比上一个包大就行）
+        required: true
+        default: "100"
+      version_name:
+        description: versionName（给用户看的版本）
+        required: true
+        default: "1.0.0"
+      publish_release:
+        description: 构建成功后发成 GitHub Release（下载链接写进 public/app/android.json）
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-apk
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: android/twa
+    env:
+      APK: app/build/outputs/apk/release/app-release.apk
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: "platforms;android-35 build-tools;35.0.0"
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: 还原签名库
+        env:
+          KS_B64: ${{ secrets.MALL_APK_KEYSTORE_B64 }}
+        run: |
+          if [ -z "$KS_B64" ]; then echo "缺 secret MALL_APK_KEYSTORE_B64（android/alexprass-release.keystore 的 base64）"; exit 1; fi
+          printf '%s' "$KS_B64" | base64 -d > "$RUNNER_TEMP/alexprass-release.keystore"
+          # JKS 文件头是 fe ed fe ed，对不上说明 base64 复制时少了字符
+          od -An -tx1 -N4 "$RUNNER_TEMP/alexprass-release.keystore" | grep -q 'fe ed fe ed' || { echo "keystore 解出来不是 JKS，重新 base64 一遍"; exit 1; }
+          ls -l "$RUNNER_TEMP/alexprass-release.keystore"
+
+      - name: 构建并签名
+        env:
+          MALL_APK_KEYSTORE: ${{ runner.temp }}/alexprass-release.keystore
+          MALL_APK_KEY_ALIAS: alexprass
+          MALL_APK_STORE_PASSWORD: ${{ secrets.MALL_APK_KEYSTORE_PASSWORD }}
+          MALL_APK_KEY_PASSWORD: ${{ secrets.MALL_APK_KEYSTORE_PASSWORD }}
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:assembleRelease --no-daemon \
+            -PtwaVersionCode="${{ inputs.version_code }}" \
+            -PtwaVersionName="${{ inputs.version_name }}"
+
+      # 期望值直接读线上那份 assetlinks.json，不写死在这：两处一旦漂移，装出来的包就是带地址栏的普通 Custom Tab
+      - name: 核对包名与签名指纹
+        run: |
+          EXPECTED_FP=$(jq -r '.[0].target.sha256_cert_fingerprints[0]' ../../public/.well-known/assetlinks.json | tr -d ':' | tr 'A-Z' 'a-z')
+          EXPECTED_PKG=$(jq -r '.[0].target.package_name' ../../public/.well-known/assetlinks.json)
+          # runner 上可能装着好几个 build-tools，glob 展开成两个词命令就散了，取最新那个
+          APKSIGNER=$(ls -d "$ANDROID_HOME"/build-tools/*/apksigner | tail -1)
+          "$APKSIGNER" verify --print-certs "$APK" > /tmp/cert.txt
+          GOT_FP=$(grep -m1 'certificate SHA-256 digest' /tmp/cert.txt | awk '{print $NF}')
+          echo "assetlinks: $EXPECTED_PKG / $EXPECTED_FP"
+          echo "本次构建: com.alexprass.app / $GOT_FP"
+          [ "$GOT_FP" = "$EXPECTED_FP" ] || { echo "签名指纹和 assetlinks 不一致，装了不会全屏，停"; exit 1; }
+          [ "$EXPECTED_PKG" = "com.alexprass.app" ] || { echo "assetlinks 里的包名和工程对不上，停"; exit 1; }
+
+      - name: 产出与元数据
+        id: out
+        run: |
+          cp "$APK" "$RUNNER_TEMP/alexprass.apk"
+          SIZE=$(stat -c %s "$RUNNER_TEMP/alexprass.apk")
+          SHA=$(sha256sum "$RUNNER_TEMP/alexprass.apk" | cut -c1-16)
+          echo "size_bytes=$SIZE" >> "$GITHUB_OUTPUT"
+          echo "sha256_head=$SHA" >> "$GITHUB_OUTPUT"
+          echo "包 ${{ inputs.version_name }} (code ${{ inputs.version_code }}) · ${SIZE} 字节 · sha256 ${SHA}…"
+          echo "直接可用的 android.json 片段（file 待填）："
+          echo "  \"version_name\": \"${{ inputs.version_name }}\", \"version_code\": ${{ inputs.version_code }}, \"size_bytes\": ${SIZE}, \"released_at\": \"$(date -u +%F)\","
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: alexprass-apk-${{ inputs.version_name }}
+          path: ${{ runner.temp }}/alexprass.apk
+          if-no-files-found: error
+
+      - name: 发 GitHub Release
+        if: ${{ inputs.publish_release }}
+        permissions:
+          contents: write
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SIZE: ${{ steps.out.outputs.size_bytes }}
+        run: |
+          TAG="apk-v${{ inputs.version_name }}"
+          gh release create "$TAG" "$RUNNER_TEMP/alexprass.apk" \
+            --title "Alexprass Android ${{ inputs.version_name }}" \
+            --notes "TWA 壳包，加载 https://alexprass.com；${SIZE} 字节。自签名，未上架应用商店。" || gh release upload "$TAG" "$RUNNER_TEMP/alexprass.apk" --clobber
+          echo "下载链接：https://github.com/${{ github.repository }}/releases/download/apk-v${{ inputs.version_name }}/alexprass.apk"

@@ -1,0 +1,8 @@
+# 从 Windows 提交时 git 默认 autocrlf=true，会把 gradlew 的换行改成 CRLF，
+# Linux runner 上直接 /bin/bash^M 报错。这个目录的脚本必须锁 LF。
+gradlew text eol=lf
+gradlew.bat text eol=crlf
+*.jar binary
+*.png binary
+*.webp binary
+*.keystore binary

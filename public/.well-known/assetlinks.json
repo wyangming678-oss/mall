@@ -1,0 +1,14 @@
+[
+  {
+    "relation": [
+      "delegate_permission/common.handle_all_urls"
+    ],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "com.alexprass.app",
+      "sha256_cert_fingerprints": [
+        "7B:16:F9:59:53:78:82:4C:A3:6E:59:5E:1A:4A:66:73:86:15:58:92:3E:1F:A2:BB:3A:17:FC:A4:22:F1:9A:B6"
+      ]
+    }
+  }
+]

@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <!-- 与线上 /.well-known/assetlinks.json 的 web 侧条目一一对应；
+       那边写的是「android_app ← 站点」，这边写的是「web 站点 ← 应用」，两边都齐才认信任 -->
+  <string name="assetStatements">
+    [{
+        \"relation\": [\"delegate_permission/common.handle_all_urls\"],
+        \"target\": {
+            \"namespace\": \"web\",
+            \"site\": \"https://alexprass.com\"
+        }
+    },[{
+        \"relation\": [\"delegate_permission/common.handle_all_urls\"],
+        \"target\": {
+            \"namespace\": \"web\",
+            \"site\": \"https://www.alexprass.com\"
+        }
+    }]]
+  </string>
+
+  <string-array name="additional_trusted_origins">
+    <item>https://www.alexprass.com</item>
+  </string-array>
+</resources>

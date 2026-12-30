@@ -1,0 +1,92 @@
+plugins {
+    id "com.android.application"
+}
+
+// TWA 参数表（等价于 bubblewrap 生成的 twaManifest）。域名写死在这里：
+// 装到手机上的包只认 alexprass.com，换域名必须重新出包，光改后台没用。
+// 备用域 www.alexprass.com 也当可信源，但它在 strings.xml / AndroidManifest.xml 里是硬编码的三处，改域要一起看。
+def twaManifest = [
+    applicationId: "com.alexprass.app",
+    hostName: "alexprass.com",
+    startUrl: "/",
+    name: "Alexprass",
+    launcherName: "Alexprass",
+    themeColor: "#111111",
+    navigationColor: "#111111",
+    backgroundColor: "#FFF9F9",
+    splashScreenFadeOutDuration: 250,
+    fallbackType: "customtabs",
+    orientation: "portrait",
+    generatorApp: "bubblewrap/vendored-template",
+    webManifestUrl: "https://alexprass.com/manifest.webmanifest",
+]
+
+// 签名四件套由 CI 从 Secrets 注入；本地不设也能出未签名包，方便先看结构
+def keystorePath = System.getenv("MALL_APK_KEYSTORE") ?: ""
+
+android {
+    namespace "com.alexprass.app"
+    compileSdkVersion 35
+
+    defaultConfig {
+        applicationId "com.alexprass.app"
+        minSdkVersion 21
+        targetSdkVersion 35
+        // 版本号只从命令行传（-PtwaVersionCode），别让两处各写一份会漂移
+        versionCode(project.findProperty("twaVersionCode")?.toString()?.toInteger() ?: 100)
+        versionName(project.findProperty("twaVersionName")?.toString() ?: "1.0.0")
+
+        resValue "string", "appName", twaManifest.name
+        resValue "string", "launcherName", twaManifest.launcherName
+        resValue "string", "hostName", twaManifest.hostName
+        resValue "string", "launchUrl", "https://" + twaManifest.hostName + twaManifest.startUrl
+        resValue "string", "webManifestUrl", twaManifest.webManifestUrl
+        resValue "string", "generatorApp", twaManifest.generatorApp
+        resValue "string", "fallbackType", twaManifest.fallbackType
+        resValue "string", "orientation", twaManifest.orientation
+        resValue "string", "providerAuthority", twaManifest.applicationId + ".fileprovider"
+        resValue "color", "colorPrimary", twaManifest.themeColor
+        resValue "color", "colorPrimaryDark", twaManifest.themeColor
+        resValue "color", "navigationColor", twaManifest.navigationColor
+        resValue "color", "navigationColorDark", twaManifest.navigationColor
+        resValue "color", "navigationDividerColor", twaManifest.navigationColor
+        resValue "color", "navigationDividerColorDark", twaManifest.navigationColor
+        resValue "color", "backgroundColor", twaManifest.backgroundColor
+        resValue "integer", "splashScreenFadeOutDuration", twaManifest.splashScreenFadeOutDuration.toString()
+    }
+
+    signingConfigs {
+        if (keystorePath) {
+            release {
+                storeFile file(keystorePath)
+                storePassword System.getenv("MALL_APK_STORE_PASSWORD")
+                keyAlias System.getenv("MALL_APK_KEY_ALIAS")
+                keyPassword System.getenv("MALL_APK_KEY_PASSWORD")
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            // 不开 R8：包只 1MB 出头，省一次「构建挂了看不出为什么」的风险
+            minifyEnabled false
+            if (keystorePath) {
+                signingConfig signingConfigs.release
+            }
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_1_8
+        targetCompatibility JavaVersion.VERSION_1_8
+    }
+
+    lint {
+        checkReleaseBuilds false
+        abortOnError false
+    }
+}
+
+dependencies {
+    implementation "com.google.androidbrowserhelper:androidbrowserhelper:2.5.0"
+}
